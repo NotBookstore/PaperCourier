@@ -37,7 +37,7 @@ cd bot-live
 
 ```text
 本机    http://127.0.0.1:8790
-局域网  http://192.168.2.155:8790
+局域网  http://<本机 IP>:8790
 ```
 
 同一局域网内的手机、平板、其他电脑直接打开局域网地址即可。默认配置已经是 `PAPERCOURIER_HOST=0.0.0.0`、端口 `8790`。
@@ -91,3 +91,7 @@ PAPERCOURIER_DRY_RUN=true
 ## 更多文档
 
 功能、聊天命令、QQ 开放平台接入、CUPS 打印参数、HTTP API 和常见问题都在 [`bot/README.md`](bot/README.md)。
+
+## 许可证
+
+[MIT](LICENSE)
