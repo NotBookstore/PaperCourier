@@ -2,7 +2,6 @@
 
 把 QQ 私聊里的文件直接送到打印机。
 
-[![tests](https://github.com/NotBookstore/PaperCourier/actions/workflows/tests.yml/badge.svg)](https://github.com/NotBookstore/PaperCourier/actions/workflows/tests.yml)
 [![license](https://img.shields.io/github/license/NotBookstore/PaperCourier)](LICENSE)
 [![python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 
@@ -17,6 +16,18 @@
 | ![概览](docs/screenshots/overview.png) | ![打印记录](docs/screenshots/jobs.png) |
 
 ![设置](docs/screenshots/settings.png)
+
+## 功能
+
+- **QQ 私聊收文件**：订阅 `C2C_MESSAGE_CREATE`，自动下载附件到本地。
+- **共享列表**：所有用户共用一个预打印列表，数量上限默认 20，可配置。
+- **聊天命令**：查看列表、按序号删除、打印全部、帮助。
+- **逐文件汇报**：每打印成功一个文件立即私聊通知；失败也立即汇报。
+- **打印后清理**：成功文件立刻从服务器删除；失败文件保留，可一键重新入队。
+- **Web 管理台**：查看所有会话、待打印文件、打印记录；上传/删除文件；切换打印机；修改打印参数与聊天关键词。
+- **实时刷新**：WebSocket 推送队列、打印进度、消息和 QQ 状态。
+- **演练模式**：没有打印机时也能完整体验流程。
+- **Docker / systemd 部署**：一条命令启动，数据目录可持久化。
 
 ## 工作原理
 
@@ -33,18 +44,6 @@ QQ 私聊文件 / 图片
         └─ 失败：保留文件 + 回复原因，可在网页重新加入列表
 ```
 
-## 功能
-
-- **QQ 私聊收文件**：订阅 `C2C_MESSAGE_CREATE`，自动下载附件到本地。
-- **共享列表**：所有用户共用一个预打印列表，数量上限默认 20，可配置。
-- **聊天命令**：查看列表、按序号删除、打印全部、帮助。
-- **逐文件汇报**：每打印成功一个文件立即私聊通知；失败也立即汇报。
-- **打印后清理**：成功文件立刻从服务器删除；失败文件保留，可一键重新入队。
-- **Web 管理台**：查看所有会话、待打印文件、打印记录；上传/删除文件；切换打印机；修改打印参数与聊天关键词。
-- **实时刷新**：WebSocket 推送队列、打印进度、消息和 QQ 状态。
-- **演练模式**：没有打印机时也能完整体验流程。
-- **Docker / systemd 部署**：一条命令启动，数据目录可持久化。
-
 ## 部署
 
 ### 方式一：Docker Compose（推荐）
@@ -55,7 +54,7 @@ QQ 私聊文件 / 图片
 git clone https://github.com/NotBookstore/PaperCourier.git
 cd PaperCourier
 
-cp bot/.env.example .env
+cp .env.example .env
 # 编辑 .env：填写 QQ_APP_ID / QQ_APP_SECRET
 # 没有打印机时可以先设 PAPERCOURIER_DRY_RUN=true
 
@@ -63,7 +62,7 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-打开 `http://<服务器 IP>:8790`。数据保存在仓库根目录的 `data/`，删除容器不会丢。
+打开 `http://<服务器 IP>:8790`。数据保存在 `data/`，删除容器不会丢。
 
 容器里的 `lp` 通过 `CUPS_SERVER` 连接 CUPS，默认是 `host.docker.internal:631`。如果打印测试页提示找不到打印机，需要让宿主机的 CUPS 接受来自容器的连接：
 
@@ -85,10 +84,9 @@ Listen 0.0.0.0:631
 git clone https://github.com/NotBookstore/PaperCourier.git
 cd PaperCourier
 
-./scripts/install.sh          # 创建 bot/.venv、安装依赖、生成 bot/.env
-# 编辑 bot/.env：填写 QQ_APP_ID / QQ_APP_SECRET
+./scripts/install.sh          # 创建 .venv、安装依赖、生成 .env
+# 编辑 .env：填写 QQ_APP_ID / QQ_APP_SECRET
 
-cd bot
 ./start.sh
 ```
 
@@ -116,8 +114,8 @@ journalctl -u papercourier -f
 git clone https://github.com/NotBookstore/PaperCourier.git
 cd PaperCourier
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
-# 编辑 bot\.env
-bot\start.bat
+# 编辑 .env
+start.bat
 ```
 
 Windows 本身没有 `lp` / `lpstat`，Web 管理和 QQ 收发可以运行，但实际打印建议部署在 Linux/macOS 或通过可访问的 CUPS 服务器完成。
@@ -129,7 +127,7 @@ Windows 本身没有 `lp` / `lpstat`，Web 管理和 QQ 收发可以运行，但
 3. 在「事件订阅」启用私聊消息事件 `C2C_MESSAGE_CREATE`。
 4. Intents 使用 `1 << 25`，即 `33554432`（`GROUP_AND_C2C_EVENT`）。
 5. 确保机器人有私聊权限。开发阶段通常需要在沙箱环境中测试，正式上线前确认机器人已发布。
-6. 把凭据填进 `bot/.env`（或 Docker 的根目录 `.env`），也可以启动后在网页「设置 → QQ 接入」里填写。
+6. 把凭据填进 `.env`，也可以启动后在网页「设置 → QQ 接入」里填写。
 
 PaperCourier 使用 WebSocket 长连接接收事件，不需要公网回调地址。附件会在收到消息后立即下载到本地，因此后续打印不依赖 QQ 的临时链接。
 
@@ -218,7 +216,7 @@ data/
 └─ papercourier.log     运行日志
 ```
 
-备份整个 `data/` 即可迁移。成功打印的文件会被立即删除，失败文件会保留以便重试。Docker 部署时 `data/` 挂载在仓库根目录；直接运行时在 `bot/data/`。
+备份整个 `data/` 即可迁移。成功打印的文件会被立即删除，失败文件会保留以便重试。Docker 部署时同样挂载到 `./data`。
 
 ## 更新
 
@@ -226,40 +224,52 @@ data/
 git pull
 ```
 
-- 直接运行：重启 `bot/start.sh` 或 `systemctl restart papercourier`。
+- 直接运行：重启 `./start.sh` 或 `systemctl restart papercourier`。
 - Docker：`docker compose up -d --build`。
 
 数据库 schema 会在启动时自动迁移，`data/` 不需要重建。
 
+## 项目结构
+
+```text
+PaperCourier/
+├─ app/
+│  ├─ main.py            FastAPI 路由、WebSocket、静态页面
+│  ├─ config.py          .env / 运行环境配置
+│  ├─ db.py              SQLite：会话、消息、预打印列表、打印任务
+│  ├─ bot.py             QQ 私聊消息与命令处理
+│  ├─ queue.py           共享预打印队列与串行打印 worker
+│  ├─ printer.py         CUPS lp/lpstat 封装
+│  ├─ files.py           文件保存、下载、大小限制
+│  ├─ qq.py              QQ 开放接口客户端
+│  ├─ qq_service.py      QQ WebSocket Gateway 接入
+│  ├─ messenger.py       消息持久化 + 被动回复/主动消息
+│  ├─ settings_store.py  可热改的打印/关键词设置
+│  ├─ credentials.py     QQ 凭据（0600 文件）
+│  └─ web/               原生 HTML/CSS/JS 管理台
+├─ tests/                pytest 单元与接口测试
+├─ data/                 运行时数据（gitignore）
+├─ scripts/              安装脚本
+├─ deploy/               systemd 服务模板
+├─ docs/screenshots/     README 截图
+├─ run.py
+├─ requirements*.txt
+├─ Dockerfile
+├─ docker-compose.yml
+└─ start.sh / start.bat
+```
+
 ## 开发与测试
 
-源码在 `bot/`，测试和开发都在这里进行：
-
 ```bash
-cd bot
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
 ```
 
-GitHub Actions 会在 Python 3.11 / 3.12 / 3.13 上运行测试，并构建 Docker 镜像。更多架构、数据模型和 API 说明见 [`bot/README.md`](bot/README.md)。
+测试使用 fake printer / fake QQ，不依赖真实打印机和 QQ 凭据，覆盖队列上限、消息去重、成功删除、失败重入、关键词解析、设置校验和 Web API。
 
-### 维护者：bot/ 与 bot-live/
-
-仓库同时支持把干净源码和实际运行副本分开（作者自用）：
-
-```text
-bot/        干净源码，进版本库
-bot-live/   实际运行副本，保存真实 .env、data/、.venv（已在 .gitignore）
-```
-
-修改 `bot/` 后同步代码，不会覆盖生产配置和数据：
-
-```bash
-./tools/sync-to-live.sh          # Windows: tools\sync-to-live.bat
-```
-
-普通用户不需要 `bot-live/`，直接按上面的部署方式运行即可。
+前端在 `app/web/`，无构建步骤，修改后刷新页面即可。
 
 ## 安全说明
 

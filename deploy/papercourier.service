@@ -9,8 +9,8 @@ Type=simple
 # 按实际部署修改用户和路径
 User=papercourier
 Group=papercourier
-WorkingDirectory=/opt/papercourier/bot
-ExecStart=/opt/papercourier/bot/.venv/bin/python run.py
+WorkingDirectory=/opt/papercourier
+ExecStart=/opt/papercourier/.venv/bin/python run.py
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

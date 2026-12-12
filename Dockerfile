@@ -12,17 +12,17 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY bot/requirements.txt /app/requirements.txt
+COPY requirements.txt /app/requirements.txt
 RUN pip install -r /app/requirements.txt
 
-COPY bot/ /app/
+COPY . /app/
 
 RUN mkdir -p /app/data
 VOLUME ["/app/data"]
 
 EXPOSE 8790
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/api/status', timeout=4)"
+HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/api/status', timeout=8)"
 
 CMD ["python", "run.py"]
