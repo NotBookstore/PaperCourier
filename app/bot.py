@@ -157,6 +157,8 @@ class BotService:
                 "created_at": iso_now(),
                 "external_id": external_id,
                 "status": "received",
+                "sender_id": target.actor_id,
+                "sender_name": target.actor_name,
             },
         )
         if not inserted:

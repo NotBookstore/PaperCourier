@@ -275,7 +275,7 @@ python3 -m venv .venv
 .venv/bin/python -m pytest -q
 ```
 
-测试使用 fake printer / fake QQ，不依赖真实打印机和 QQ 凭据，覆盖队列上限、消息去重、成功删除、失败重入、关键词解析、设置校验和 Web API。
+测试使用 fake printer / fake QQ，不依赖真实打印机和 QQ 凭据，覆盖队列上限、消息去重、成功删除、失败重入、关键词解析、设置校验、Web API、网页登录、群聊权限、黑名单、任务取消和 CUPS 终态核验。
 
 前端在 `app/web/`，无构建步骤，修改后刷新页面即可。
 

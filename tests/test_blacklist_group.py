@@ -82,6 +82,8 @@ def test_group_commands_require_allowlist(ctx):
         assert "共享.pdf" in ctx.qq.group_sent[-1]["content"]
         assert ctx.qq.group_sent[-1]["group_id"] == "group-openid-1"
         assert ctx.db.get_conversation("group:group-openid-1") is not None
+        messages = ctx.db.get_messages("group:group-openid-1")
+        assert any(item.get("sender_id") == "member-1" for item in messages)
 
         before = len(ctx.qq.group_sent)
         await bot.handle_event(

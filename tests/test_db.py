@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sqlite3
+
 from app.db import Database
 
 
@@ -26,6 +28,26 @@ def test_pending_limit_and_order(tmp_path):
     assert [item["original_name"] for item in items] == ["a.pdf", "b.jpg"]
     assert db.delete_pending("a")["original_name"] == "a.pdf"
     assert db.count_pending() == 1
+
+
+def test_old_messages_table_gets_sender_columns(tmp_path):
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE messages ("
+        "id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, role TEXT NOT NULL, "
+        "content TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'text', "
+        "attachment TEXT, created_at TEXT NOT NULL, external_id TEXT UNIQUE, "
+        "status TEXT NOT NULL DEFAULT 'sent', error TEXT)"
+    )
+    conn.commit()
+    conn.close()
+
+    Database(path)
+    conn = sqlite3.connect(path)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
+    conn.close()
+    assert {"sender_id", "sender_name"} <= columns
 
 
 def test_messages_deduplicate_and_reply_context(tmp_path):

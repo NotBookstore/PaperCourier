@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at       TEXT NOT NULL,
     external_id      TEXT UNIQUE,
     status           TEXT NOT NULL DEFAULT 'sent',
-    error            TEXT
+    error            TEXT,
+    sender_id        TEXT,
+    sender_name      TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_conversation
@@ -131,7 +133,17 @@ class Database:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
             conn.executescript(SCHEMA)
+            self._migrate_locked(conn)
             self._recover_locked(conn)
+
+    @staticmethod
+    def _migrate_locked(conn: sqlite3.Connection) -> None:
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(messages)").fetchall()
+        }
+        for name in ("sender_id", "sender_name"):
+            if name not in columns:
+                conn.execute(f"ALTER TABLE messages ADD COLUMN {name} TEXT")
 
     @staticmethod
     def _recover_locked(conn: sqlite3.Connection) -> None:
@@ -293,8 +305,9 @@ class Database:
                     """
                     INSERT INTO messages
                         (id, conversation_id, role, content, kind, attachment,
-                         created_at, external_id, status, error)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         created_at, external_id, status, error,
+                         sender_id, sender_name)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         message_id,
@@ -307,6 +320,8 @@ class Database:
                         message.get("external_id"),
                         str(message.get("status") or "sent"),
                         message.get("error"),
+                        message.get("sender_id"),
+                        message.get("sender_name"),
                     ),
                 )
                 conn.execute(

@@ -604,7 +604,16 @@
     list.innerHTML = state.messages
       .map((message) => {
         const role = message.role === "bot" ? "bot" : "user";
-        const name = role === "bot" ? "PaperCourier" : active?.title || "用户";
+        const name =
+          role === "bot"
+            ? "PaperCourier"
+            : message.sender_name || active?.title || "用户";
+        const sender =
+          role !== "bot" &&
+          message.sender_id &&
+          String(active?.id || "").startsWith("group:")
+            ? ` <span class="mono">${escapeHtml(message.sender_id)}</span>`
+            : "";
         const errorClass = message.status === "failed" ? " error" : "";
         const errorLine =
           message.error && message.status !== "sent" && message.status !== "received"
@@ -612,7 +621,7 @@
             : "";
         return `
           <div class="message-row ${role}">
-            <div class="message-meta">${escapeHtml(name)} · ${escapeHtml(formatShort(message.created_at))}</div>
+            <div class="message-meta">${escapeHtml(name)}${sender} · ${escapeHtml(formatShort(message.created_at))}</div>
             <div class="message-bubble${errorClass}">${escapeHtml(message.content)}</div>
             ${attachmentNames(message)}
             ${errorLine}
