@@ -1,0 +1,20 @@
+[Unit]
+Description=PaperCourier - QQ 打印机器人
+Documentation=https://github.com/NotBookstore/PaperCourier
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 按实际部署修改用户和路径
+User=papercourier
+Group=papercourier
+WorkingDirectory=/opt/papercourier/bot
+ExecStart=/opt/papercourier/bot/.venv/bin/python run.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

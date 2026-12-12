@@ -1,96 +1,302 @@
-# PaperCourier 工作区
+# PaperCourier
 
-QQ 官方机器人打印工作站。用户在 QQ 私聊里发文件，bot 加入共享预打印列表，收到`打印`指令后通过 CUPS 默认打印机逐份打印，并逐条汇报结果。附扁平化 Web 管理台，默认向局域网开放。
+把 QQ 私聊里的文件直接送到打印机。
 
-本项目按 zako-bot 的方式组织仓库：**干净源码**和**实际运行副本**分开。
+[![tests](https://github.com/NotBookstore/PaperCourier/actions/workflows/tests.yml/badge.svg)](https://github.com/NotBookstore/PaperCourier/actions/workflows/tests.yml)
+[![license](https://img.shields.io/github/license/NotBookstore/PaperCourier)](LICENSE)
+[![python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 
-```text
-PaperCourier/
-├─ bot/                  干净源码（进版本库）
-│  ├─ app/               FastAPI 后端 + 原生网页前端
-│  ├─ tests/             pytest 测试
-│  ├─ data/              开发运行数据（gitignore）
-│  ├─ .venv/             开发虚拟环境（gitignore）
-│  ├─ run.py
-│  ├─ README.md          完整功能、命令、QQ 接入、CUPS 配置说明
-│  └─ .env.example
-├─ bot-live/             用户实际使用的副本（gitignore，不进版本库）
-│  ├─ .env               真实配置（QQ 凭据、监听地址等）
-│  ├─ data/              SQLite、上传文件、凭据、日志
-│  └─ .venv/             生产虚拟环境
-├─ tools/
-│  ├─ sync-to-live.sh    把 bot/ 代码同步到 bot-live/
-│  └─ sync-to-live.bat   Windows 版
-├─ .gitignore
-├─ .gitattributes
-└─ README.md             本文件
-```
+用户在 QQ 私聊里发文件或图片，PaperCourier 把它们加入一个**所有用户共享的预打印列表**；发送`打印`后，通过 CUPS 默认打印机逐份打印，并逐条私聊汇报成功或失败。附带一个扁平、轻量的局域网 Web 管理台。
 
-## 日常使用
+技术栈：**Python + FastAPI + 原生 HTML/CSS/JS + SQLite**。无需前端构建，单个 Python 进程即可运行。
 
-```bash
-cd bot-live
-./.venv/bin/python run.py       # Windows: .venv\Scripts\python.exe run.py
-```
+## 界面
 
-启动后终端会打印本机与局域网地址：
+| 概览 | 打印记录 |
+| --- | --- |
+| ![概览](docs/screenshots/overview.png) | ![打印记录](docs/screenshots/jobs.png) |
+
+![设置](docs/screenshots/settings.png)
+
+## 工作原理
 
 ```text
-本机    http://127.0.0.1:8790
-局域网  http://<本机 IP>:8790
+QQ 私聊文件 / 图片
+        │  QQ 官方 Bot WebSocket
+        ▼
+下载到 data/files/  →  共享预打印列表（所有用户共用）
+        │  发送「打印」
+        ▼
+串行打印任务  →  CUPS lp  →  默认打印机
+        │
+        ├─ 成功：删除文件 + 回复「已成功打印第 a/b 个文件」
+        └─ 失败：保留文件 + 回复原因，可在网页重新加入列表
 ```
 
-同一局域网内的手机、平板、其他电脑直接打开局域网地址即可。默认配置已经是 `PAPERCOURIER_HOST=0.0.0.0`、端口 `8790`。
+## 功能
 
-> 网页没有登录功能，只适合可信局域网。不要直接暴露到公网；需要外网访问时，把 `PAPERCOURIER_HOST` 改成 `127.0.0.1`，再通过带认证的反向代理转发。
+- **QQ 私聊收文件**：订阅 `C2C_MESSAGE_CREATE`，自动下载附件到本地。
+- **共享列表**：所有用户共用一个预打印列表，数量上限默认 20，可配置。
+- **聊天命令**：查看列表、按序号删除、打印全部、帮助。
+- **逐文件汇报**：每打印成功一个文件立即私聊通知；失败也立即汇报。
+- **打印后清理**：成功文件立刻从服务器删除；失败文件保留，可一键重新入队。
+- **Web 管理台**：查看所有会话、待打印文件、打印记录；上传/删除文件；切换打印机；修改打印参数与聊天关键词。
+- **实时刷新**：WebSocket 推送队列、打印进度、消息和 QQ 状态。
+- **演练模式**：没有打印机时也能完整体验流程。
+- **Docker / systemd 部署**：一条命令启动，数据目录可持久化。
 
-## 修改代码后同步
+## 部署
 
-开发、测试都在 `bot/` 里进行：
+### 方式一：Docker Compose（推荐）
 
-```bash
-cd bot
-.venv/bin/python -m pytest -q
-```
-
-确认没问题后回到仓库根目录：
-
-```bash
-./tools/sync-to-live.sh          # Windows: tools\sync-to-live.bat
-```
-
-脚本只同步代码，`bot-live/.env`、`bot-live/data/`、`bot-live/.venv` 都会保留。然后重启 `bot-live` 的服务即可。
-
-## 首次部署新机器
+要求：Docker、Docker Compose，以及一台可以被容器访问的 CUPS 服务器（可以是宿主机）。
 
 ```bash
-git clone <仓库地址> PaperCourier
+git clone https://github.com/NotBookstore/PaperCourier.git
 cd PaperCourier
 
-# 1. 生产副本
-rsync -a --exclude .venv --exclude data --exclude .env bot/ bot-live/
-cd bot-live
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp .env.example .env
-# 编辑 .env：QQ_APP_ID / QQ_APP_SECRET；监听地址保持 0.0.0.0:8790
+cp bot/.env.example .env
+# 编辑 .env：填写 QQ_APP_ID / QQ_APP_SECRET
+# 没有打印机时可以先设 PAPERCOURIER_DRY_RUN=true
 
-# 2. 安装 CUPS 并确认打印机
-lpstat -p -d
-
-# 3. 启动
-.venv/bin/python run.py
+docker compose up -d --build
+docker compose logs -f
 ```
 
-没有打印机时可在 `.env` 或网页设置里开启演练模式：
+打开 `http://<服务器 IP>:8790`。数据保存在仓库根目录的 `data/`，删除容器不会丢。
+
+容器里的 `lp` 通过 `CUPS_SERVER` 连接 CUPS，默认是 `host.docker.internal:631`。如果打印测试页提示找不到打印机，需要让宿主机的 CUPS 接受来自容器的连接：
+
+```conf
+# /etc/cups/cupsd.conf
+Listen 0.0.0.0:631
+<Location />
+  Allow @LOCAL
+</Location>
+```
+
+然后 `sudo systemctl restart cups`。Linux 下也可以改用 host 网络（编辑 `docker-compose.yml`：删除 `ports`，添加 `network_mode: host`，并设置 `CUPS_SERVER=localhost:631`）。
+
+### 方式二：Linux / macOS 直接运行
+
+要求：Python 3.11+、CUPS 的 `lp` / `lpstat`。
+
+```bash
+git clone https://github.com/NotBookstore/PaperCourier.git
+cd PaperCourier
+
+./scripts/install.sh          # 创建 bot/.venv、安装依赖、生成 bot/.env
+# 编辑 bot/.env：填写 QQ_APP_ID / QQ_APP_SECRET
+
+cd bot
+./start.sh
+```
+
+打开 `http://127.0.0.1:8790`，局域网设备打开 `http://<本机 IP>:8790`。
+
+#### 开机自启（systemd）
+
+```bash
+sudo useradd --system --home /opt/papercourier --shell /usr/sbin/nologin papercourier
+sudo git clone https://github.com/NotBookstore/PaperCourier.git /opt/papercourier
+sudo chown -R papercourier:papercourier /opt/papercourier
+sudo -u papercourier /opt/papercourier/scripts/install.sh
+
+sudo cp /opt/papercourier/deploy/papercourier.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now papercourier
+journalctl -u papercourier -f
+```
+
+如果打印机需要额外权限，把服务用户加入 `lp` 组：`sudo usermod -aG lp papercourier`。
+
+### 方式三：Windows
+
+```powershell
+git clone https://github.com/NotBookstore/PaperCourier.git
+cd PaperCourier
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+# 编辑 bot\.env
+bot\start.bat
+```
+
+Windows 本身没有 `lp` / `lpstat`，Web 管理和 QQ 收发可以运行，但实际打印建议部署在 Linux/macOS 或通过可访问的 CUPS 服务器完成。
+
+## 接入 QQ 机器人
+
+1. 打开 [QQ 开放平台](https://q.qq.com/)，创建机器人应用。
+2. 在「开发设置」中获取 **AppID** 和 **AppSecret**。
+3. 在「事件订阅」启用私聊消息事件 `C2C_MESSAGE_CREATE`。
+4. Intents 使用 `1 << 25`，即 `33554432`（`GROUP_AND_C2C_EVENT`）。
+5. 确保机器人有私聊权限。开发阶段通常需要在沙箱环境中测试，正式上线前确认机器人已发布。
+6. 把凭据填进 `bot/.env`（或 Docker 的根目录 `.env`），也可以启动后在网页「设置 → QQ 接入」里填写。
+
+PaperCourier 使用 WebSocket 长连接接收事件，不需要公网回调地址。附件会在收到消息后立即下载到本地，因此后续打印不依赖 QQ 的临时链接。
+
+## 配置打印机
+
+1. 安装并配置 CUPS：
+
+   ```bash
+   sudo apt update
+   sudo apt install -y cups cups-client cups-filters
+   lpstat -p -d        # 确认能看到打印机
+   ```
+
+2. 在网页「设置 → 打印机」点「重新检测打印机」。
+3. 选择默认打印机。也可以保留「使用系统默认」，或执行 `lpoptions -d <打印机名>` 设置系统默认。
+4. 调整份数、纸张、方向、双面、颜色等参数，点「打印测试页」验证。
+
+PaperCourier 调用的是：
+
+```bash
+lp -d <打印机> -n <份数> -o media=A4 -o fit-to-page <文件>
+```
+
+实际支持哪些格式取决于 CUPS filter：
+
+- PDF、PNG/JPEG、纯文本通常最可靠。
+- Office 文件（docx/xlsx/pptx）默认不一定有 filter，建议在发送前导出 PDF。
+- 图片默认加 `fit-to-page`，避免超出纸张。
+
+没有打印机时，在 `.env` 或网页设置中开启演练模式：
 
 ```env
 PAPERCOURIER_DRY_RUN=true
 ```
 
-## 更多文档
+## 聊天命令
 
-功能、聊天命令、QQ 开放平台接入、CUPS 打印参数、HTTP API 和常见问题都在 [`bot/README.md`](bot/README.md)。
+默认关键词如下，均可在网页「设置 → 列表与关键词」修改。
+
+| 用户发送 | 机器人行为 |
+| --- | --- |
+| 文件 / 图片 | 下载并加入预打印列表，回复「预打印列表里面有 n 个文件」 |
+| `查看预打印列表` / `预打印列表` / `列表` | 按加入顺序列出全部文件，每个文件名前带序号 |
+| `删除 3` | 删除第 3 个文件，并回复剩余数量；支持 `删除3`、`删第 3 个` |
+| `打印` | 把预打印列表整体转为打印任务，并逐条汇报结果 |
+| `帮助` | 输出使用说明 |
+
+序号对应「查看预打印列表」中的顺序。
+
+## Web 管理台
+
+- **概览**：队列数量 / 上限、默认打印机、QQ 状态、当前任务进度；拖拽上传和逐项删除。
+- **会话**：所有私聊用户及完整消息记录，包含附件标记和发送失败原因。
+- **打印记录**：每次任务的逐文件状态、错误信息，失败文件可重新加入列表。
+- **设置**：QQ 接入、打印机与打印参数、文件数量/大小上限、四组聊天关键词。
+
+默认监听 `0.0.0.0:8790`，同一局域网内的手机、平板、其他电脑都可以访问。
+
+> **网页没有登录功能。** 请只在可信局域网内使用，或放在带认证的反向代理后面。详见[安全说明](#安全说明)。
+
+## 配置项
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `QQ_APP_ID` | 空 | QQ 机器人 AppID |
+| `QQ_APP_SECRET` | 空 | QQ 机器人 AppSecret |
+| `QQ_INTENTS` | `33554432` | 事件订阅位，私聊用 `1 << 25` |
+| `QQ_AUTO_CONNECT` | `true` | 启动时自动连接已保存或 `.env` 中的凭据 |
+| `PAPERCOURIER_HOST` | `0.0.0.0` | 监听地址；只允许本机时改成 `127.0.0.1` |
+| `PAPERCOURIER_PORT` | `8790` | 端口 |
+| `PAPERCOURIER_DRY_RUN` | `false` | 演练模式，不实际调用打印机 |
+| `PAPERCOURIER_DATA_DIR` | `./data` | 数据目录 |
+| `PAPERCOURIER_LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+| `CUPS_SERVER` | 空 | Docker 部署时指向 CUPS 服务器，如 `host.docker.internal:631` |
+
+网页里可热改的设置保存在 `data/settings.json`：打印机名、份数、纸张、方向、双面、颜色、缩放、超时、列表上限、单文件大小上限、演练模式和关键词。
+
+## 数据与备份
+
+```text
+data/
+├─ papercourier.db      会话、消息、待打印列表、打印记录
+├─ files/               待打印文件和失败文件
+├─ credentials.json     QQ 凭据（0600）
+├─ settings.json        网页里修改的设置
+└─ papercourier.log     运行日志
+```
+
+备份整个 `data/` 即可迁移。成功打印的文件会被立即删除，失败文件会保留以便重试。Docker 部署时 `data/` 挂载在仓库根目录；直接运行时在 `bot/data/`。
+
+## 更新
+
+```bash
+git pull
+```
+
+- 直接运行：重启 `bot/start.sh` 或 `systemctl restart papercourier`。
+- Docker：`docker compose up -d --build`。
+
+数据库 schema 会在启动时自动迁移，`data/` 不需要重建。
+
+## 开发与测试
+
+源码在 `bot/`，测试和开发都在这里进行：
+
+```bash
+cd bot
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -q
+```
+
+GitHub Actions 会在 Python 3.11 / 3.12 / 3.13 上运行测试，并构建 Docker 镜像。更多架构、数据模型和 API 说明见 [`bot/README.md`](bot/README.md)。
+
+### 维护者：bot/ 与 bot-live/
+
+仓库同时支持把干净源码和实际运行副本分开（作者自用）：
+
+```text
+bot/        干净源码，进版本库
+bot-live/   实际运行副本，保存真实 .env、data/、.venv（已在 .gitignore）
+```
+
+修改 `bot/` 后同步代码，不会覆盖生产配置和数据：
+
+```bash
+./tools/sync-to-live.sh          # Windows: tools\sync-to-live.bat
+```
+
+普通用户不需要 `bot-live/`，直接按上面的部署方式运行即可。
+
+## 安全说明
+
+PaperCourier 默认**没有网页登录**，并监听 `0.0.0.0`。请：
+
+- 只在可信局域网内运行；
+- 或用防火墙限制 8790 端口的来源；
+- 需要公网访问时，把 `PAPERCOURIER_HOST` 改成 `127.0.0.1`，通过带认证的反向代理暴露；
+- 不要把 8790 端口直接暴露到公网。
+
+QQ AppSecret 只保存在本机 `data/credentials.json`（权限 `0600`），浏览器不会拿到已保存的 Secret。上传文件在成功打印后会删除，失败文件会保留。
+
+## 常见问题
+
+**网页显示「未检测到 CUPS」**
+安装 `cups-client`，确认 `which lp lpstat` 有输出。
+
+**有打印机但默认打印机为空**
+在网页「设置 → 打印机」手动选择，或执行 `lpoptions -d <打印机>` 设置系统默认。
+
+**Docker 里打印测试页失败**
+确认宿主机 CUPS 正在运行、监听 631 端口并允许容器访问；检查 `docker compose config` 里的 `CUPS_SERVER`。也可以先设 `PAPERCOURIER_DRY_RUN=true` 验证其余流程。
+
+**QQ 显示在线但私聊没反应**
+检查事件订阅是否包含 `C2C_MESSAGE_CREATE`、Intents 是否为 `33554432`、机器人是否有私聊权限，以及是否在沙箱/正式环境对应范围内测试。
+
+**打印失败「没有 filter」**
+该格式缺少 CUPS filter。把 Office 文件转成 PDF，或安装对应的转换 filter。
+
+**打印后文件还在**
+只有成功打印的文件会删除；失败文件会保留，并出现在打印记录里。
+
+**列表满了**
+默认上限 20 个，所有用户共享。先执行`打印`，或在网页删除不需要的文件。
+
+**端口被占用**
+修改 `PAPERCOURIER_PORT`，Docker 部署同时修改 `docker-compose.yml` 的端口映射。
 
 ## 许可证
 

@@ -95,9 +95,12 @@
     return data;
   }
 
-  function setView(view) {
+  function setView(view, updateHash = true) {
     if (!VIEWS[view]) return;
     state.view = view;
+    if (updateHash && location.hash !== `#${view}`) {
+      history.replaceState(null, "", `#${view}`);
+    }
     $$(".nav-item").forEach((button) => {
       button.classList.toggle("is-active", button.dataset.view === view);
     });
@@ -802,10 +805,17 @@
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) loadStatus();
     });
+
+    window.addEventListener("hashchange", () => {
+      const view = location.hash.replace(/^#/, "");
+      if (VIEWS[view] && view !== state.view) setView(view);
+    });
   }
 
   async function init() {
     bindEvents();
+    const initialView = location.hash.replace(/^#/, "");
+    if (VIEWS[initialView]) setView(initialView);
     await Promise.allSettled([
       loadStatus(),
       loadPending(),

@@ -8,11 +8,16 @@ __pycache__/
 .venv/
 venv/
 
-# 运行时数据：开发副本 / 生产副本
+# 运行时数据：开发副本 / 生产副本 / Docker
 bot/data/
 bot-live/
+data/
 .tmp/
 *.log
+
+# 测试与覆盖率
+.coverage
+htmlcov/
 
 # 本地配置
 .env

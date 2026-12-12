@@ -1,0 +1,23 @@
+services:
+  papercourier:
+    build: .
+    image: papercourier:latest
+    container_name: papercourier
+    restart: unless-stopped
+    ports:
+      - "8790:8790"
+    environment:
+      PAPERCOURIER_HOST: 0.0.0.0
+      PAPERCOURIER_PORT: 8790
+      QQ_APP_ID: ${QQ_APP_ID:-}
+      QQ_APP_SECRET: ${QQ_APP_SECRET:-}
+      QQ_INTENTS: ${QQ_INTENTS:-33554432}
+      QQ_AUTO_CONNECT: ${QQ_AUTO_CONNECT:-true}
+      PAPERCOURIER_DRY_RUN: ${PAPERCOURIER_DRY_RUN:-false}
+      PAPERCOURIER_LOG_LEVEL: ${PAPERCOURIER_LOG_LEVEL:-INFO}
+      # 容器里的 lp 通过这个 CUPS 服务器打印；默认指向宿主机 631 端口。
+      CUPS_SERVER: ${CUPS_SERVER:-host.docker.internal:631}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/app/data
