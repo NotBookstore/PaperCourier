@@ -21,6 +21,8 @@ DEFAULTS: dict[str, Any] = {
     "wait_for_completion": True,
     "print_timeout": 180,
     "dry_run": False,
+    "group_enabled": False,
+    "group_allowed_members": [],
     "keywords": {
         "list": ["查看预打印列表", "预打印列表", "列表"],
         "delete": ["删除", "删"],
@@ -38,6 +40,25 @@ class SettingsError(ValueError):
     def __init__(self, message: str):
         super().__init__(message)
         self.message = message
+
+
+def _clean_member_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        value = re.split(r"[,，\n]", value)
+    if not isinstance(value, list):
+        raise SettingsError("群成员 OpenID 必须是列表")
+    result: list[str] = []
+    for item in value:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        if len(text) > 80 or re.search(r"[\x00-\x1f]", text):
+            raise SettingsError("群成员 OpenID 格式不正确")
+        if text not in result:
+            result.append(text)
+    if len(result) > 200:
+        raise SettingsError("群成员 OpenID 最多 200 个")
+    return result
 
 
 def _clean_keyword_list(value: Any, label: str) -> list[str]:
@@ -123,9 +144,14 @@ def normalize(patch: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
             raise SettingsError("颜色模式只能是彩色或黑白")
         result["color_mode"] = value
 
-    for key in ("fit_to_page", "wait_for_completion", "dry_run"):
+    for key in ("fit_to_page", "wait_for_completion", "dry_run", "group_enabled"):
         if key in patch:
             result[key] = bool(patch[key])
+
+    if "group_allowed_members" in patch:
+        result["group_allowed_members"] = _clean_member_list(
+            patch["group_allowed_members"]
+        )
 
     if "print_timeout" in patch:
         try:

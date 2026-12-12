@@ -50,6 +50,30 @@ def test_settings_validation_and_keyword_merge(tmp_path):
     assert reloaded.get()["max_files"] == 8
 
 
+def test_group_settings_validation(tmp_path):
+    store = SettingsStore(tmp_path / "settings.json")
+    assert store.get()["group_enabled"] is False
+    assert store.get()["group_allowed_members"] == []
+
+    updated = store.update(
+        {
+            "group_enabled": True,
+            "group_allowed_members": "member-a, member-b\nmember-c",
+        }
+    )
+    assert updated["group_enabled"] is True
+    assert updated["group_allowed_members"] == [
+        "member-a",
+        "member-b",
+        "member-c",
+    ]
+
+    with pytest.raises(SettingsError):
+        store.update(
+            {"group_allowed_members": [f"member-{index}" for index in range(201)]}
+        )
+
+
 def test_normalize_accepts_comma_separated_keywords():
     from app.settings_store import DEFAULTS
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import uuid
 from typing import Any
 
@@ -42,6 +43,9 @@ class PrintQueueService:
         self.hub = hub
         self.messenger = messenger
         self._tasks: set[asyncio.Task[None]] = set()
+        self._job_tasks: dict[str, asyncio.Task[None]] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._cancelled: set[str] = set()
 
     # ------------------------------------------------------------------ pending
     def pending_view(self) -> dict[str, Any]:
@@ -152,11 +156,19 @@ class PrintQueueService:
         return job
 
     def launch(self, job: dict[str, Any]) -> None:
+        job_id = str(job["id"])
         task = asyncio.create_task(
-            self._run_job(str(job["id"])), name=f"papercourier-print-{job['id'][:8]}"
+            self._run_job(job_id), name=f"papercourier-print-{job_id[:8]}"
         )
+        self._job_tasks[job_id] = task
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+
+        def done(finished: asyncio.Task[None]) -> None:
+            self._tasks.discard(finished)
+            if self._job_tasks.get(job_id) is finished:
+                self._job_tasks.pop(job_id, None)
+
+        task.add_done_callback(done)
 
     async def start_print(
         self,
@@ -174,22 +186,30 @@ class PrintQueueService:
         return job
 
     async def _notify(self, job: dict[str, Any], text: str) -> None:
-        if str(job.get("source") or "") != "qq":
-            return
-        user_id = str(job.get("requester_id") or "")
-        if not user_id:
+        source = str(job.get("source") or "")
+        target_id = str(job.get("requester_id") or "")
+        if not target_id or source not in {"qq", "group"}:
             return
         try:
-            await self.messenger.send(user_id, text, user_name=job.get("requester_name") or "")
+            if source == "group":
+                await self.messenger.send_group(target_id, text)
+            else:
+                await self.messenger.send(
+                    target_id, text, user_name=job.get("requester_name") or ""
+                )
         except Exception:
-            log.exception("Failed to send print progress to %s", user_id)
+            log.exception("Failed to send print progress to %s", target_id)
 
     async def _run_job(self, job_id: str) -> None:
         job = self.db.get_job(job_id)
         if job is None:
             return
         items = self.db.get_job_items(job_id)
-        options = job.get("options") or self.print_options()
+        options = dict(job.get("options") or self.print_options())
+        cancel_event = threading.Event()
+        options["_cancel_event"] = cancel_event
+        self._cancel_events[job_id] = cancel_event
+        confirmed = bool(options.get("wait_for_completion", True))
         total = len(items)
         printed = 0
         failed = 0
@@ -214,6 +234,10 @@ class PrintQueueService:
                         "Print failed for %s: %s", item["original_name"], detail
                     )
 
+                if job_id in self._cancelled:
+                    ok = False
+                    detail = "打印已取消"
+
                 if ok:
                     self.files.delete(item["stored_name"])
                     self.db.update_item(
@@ -221,9 +245,10 @@ class PrintQueueService:
                     )
                     printed += 1
                     self.db.update_job(job_id, printed=printed, failed=failed)
+                    verb = "已成功打印" if confirmed else "已提交打印"
                     await self._notify(
                         job,
-                        f"已成功打印第 {index}/{total} 个文件：{item['original_name']}",
+                        f"{verb}第 {index}/{total} 个文件：{item['original_name']}",
                     )
                 else:
                     self.db.update_item(item["id"], status="failed", error=detail[:600])
@@ -243,8 +268,10 @@ class PrintQueueService:
                 failed=failed,
                 finished_at=iso_now(),
             )
-            if failed == 0:
+            if failed == 0 and confirmed:
                 summary = f"打印完成，共 {total} 个文件全部打印成功。"
+            elif failed == 0:
+                summary = f"已提交打印，共 {total} 个文件。"
             else:
                 summary = (
                     f"打印结束：成功 {printed} 个，失败 {failed} 个。"
@@ -252,7 +279,10 @@ class PrintQueueService:
                 )
             await self._notify(job, summary)
         except asyncio.CancelledError:
-            self.db.update_job(job_id, status="interrupted", finished_at=iso_now())
+            if job_id in self._cancelled:
+                self.db.update_job(job_id, status="cancelled", finished_at=iso_now())
+            else:
+                self.db.update_job(job_id, status="interrupted", finished_at=iso_now())
             raise
         except Exception as exc:
             log.exception("Print job %s crashed", job_id)
@@ -265,8 +295,63 @@ class PrintQueueService:
             )
             await self._notify(job, f"打印任务异常中止：{type(exc).__name__}: {exc}")
         finally:
+            self._cancel_events.pop(job_id, None)
+            self._cancelled.discard(job_id)
             await self.hub.broadcast("jobs.changed", {"job": self.db.get_job(job_id)})
             await self.hub.broadcast("pending.changed", self.pending_view())
+
+    async def cancel_job(self, job_id: str) -> dict[str, Any]:
+        job = self.db.get_job(job_id)
+        if job is None:
+            raise QueueError("打印任务不存在", 404)
+        if str(job.get("status") or "") != "printing":
+            raise QueueError("该任务不在打印中，无法取消", 409)
+
+        options = dict(job.get("options") or self.print_options())
+        printer_name = str(options.get("printer_name") or "").strip()
+        if not printer_name:
+            try:
+                printer_name = self.printer.default_printer()
+            except Exception:
+                printer_name = ""
+
+        self._cancelled.add(job_id)
+        event = self._cancel_events.get(job_id)
+        if event is not None:
+            event.set()
+        task = self._job_tasks.get(job_id)
+        if task is not None:
+            task.cancel()
+
+        cups_job = ""
+        try:
+            current = getattr(self.printer, "current_job_id", None)
+            if callable(current):
+                cups_job = str(current(printer_name) or "")
+        except Exception:
+            cups_job = ""
+
+        for item in self.db.get_job_items(job_id):
+            if item["status"] in {"pending", "printing"}:
+                self.db.update_item(
+                    item["id"], status="cancelled", error="用户取消了打印任务"
+                )
+        self.db.update_job(job_id, status="cancelled", finished_at=iso_now())
+        await self._notify(
+            job,
+            "打印任务已取消。未打印的文件仍保留，可在网页「打印记录」中重新加入预打印列表。",
+        )
+        await self.hub.broadcast("jobs.changed", {"job": self.db.get_job(job_id)})
+        await self.hub.broadcast("pending.changed", self.pending_view())
+
+        try:
+            await asyncio.to_thread(self.printer.cancel_job, printer_name, cups_job)
+        except Exception as exc:
+            log.warning("Failed to cancel CUPS job: %s", exc)
+
+        result = self.db.get_job(job_id)
+        assert result is not None
+        return result
 
     async def requeue_failed(self, job_id: str) -> dict[str, Any]:
         job = self.db.get_job(job_id)
@@ -277,7 +362,7 @@ class PrintQueueService:
         requeued = 0
         skipped = 0
         for item in items:
-            if item["status"] != "failed":
+            if item["status"] not in {"failed", "cancelled"}:
                 continue
             if not self.files.exists(item["stored_name"]):
                 skipped += 1

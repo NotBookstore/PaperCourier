@@ -217,3 +217,20 @@ class QQClient:
             payload["msg_seq"] = max(1, int(msg_seq))
         target = quote(target_id, safe="")
         return await self._authorized("POST", f"/v2/users/{target}/messages", json=payload)
+
+    async def send_group_text(
+        self,
+        *,
+        group_id: str,
+        content: str,
+        msg_id: str | None = None,
+        msg_seq: int = 1,
+    ) -> dict[str, Any]:
+        if not group_id:
+            raise QQAPIError("缺少 QQ 群 OpenID，无法发送消息")
+        payload: dict[str, Any] = {"content": content, "msg_type": 0}
+        if msg_id:
+            payload["msg_id"] = msg_id
+            payload["msg_seq"] = max(1, int(msg_seq))
+        target = quote(group_id, safe="")
+        return await self._authorized("POST", f"/v2/groups/{target}/messages", json=payload)

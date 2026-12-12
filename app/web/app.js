@@ -14,13 +14,17 @@
     messages: [],
     settings: null,
     printers: null,
+    blacklist: [],
+    auth: null,
+    started: false,
     ws: null,
+    statusTimer: null,
     messageTimer: null,
   };
 
   const VIEWS = {
     overview: ["概览", "所有用户共享同一个预打印列表"],
-    chats: ["会话", "查看所有用户的私聊记录"],
+    chats: ["会话", "查看私聊与群聊记录，管理黑名单"],
     jobs: ["打印记录", "每次打印的进度与结果"],
     settings: ["设置", "打印机、接入、列表限制和聊天关键词"],
   };
@@ -30,6 +34,7 @@
     printing: "打印中",
     printed: "已打印",
     failed: "打印失败",
+    cancelled: "已取消",
     requeued: "已重新加入",
   };
 
@@ -89,10 +94,144 @@
       data = null;
     }
     if (!response.ok) {
+      if (response.status === 401 && !path.startsWith("/api/auth/")) {
+        showAuthGate("login", "登录已过期，请重新登录");
+      }
       const detail = data && data.detail ? data.detail : response.statusText;
       throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
     }
     return data;
+  }
+
+  // -------------------------------------------------------------------- auth
+  function showAuthGate(mode, message = "") {
+    state.authMode = mode;
+    state.started = false;
+    if (state.statusTimer) {
+      clearInterval(state.statusTimer);
+      state.statusTimer = null;
+    }
+    if (state.messageTimer) {
+      clearInterval(state.messageTimer);
+      state.messageTimer = null;
+    }
+    if (state.ws) {
+      try {
+        state.ws.close();
+      } catch {
+        /* noop */
+      }
+      state.ws = null;
+    }
+    const setup = mode === "setup";
+    $("#auth-gate").hidden = false;
+    document.body.classList.add("auth-locked");
+    $("#auth-subtitle").textContent = setup
+      ? "首次使用，请设置网页密码"
+      : "请输入网页密码以进入管理台";
+    $("#auth-password-label").textContent = setup ? "设置密码（至少 8 位）" : "密码";
+    $("#auth-confirm-field").hidden = !setup;
+    $("#auth-confirm").required = setup;
+    $("#auth-submit").textContent = setup ? "设置密码并进入" : "登录";
+    $("#auth-error").textContent = message;
+    $("#auth-password").value = "";
+    $("#auth-confirm").value = "";
+    setTimeout(() => $("#auth-password").focus(), 30);
+  }
+
+  function hideAuthGate() {
+    $("#auth-gate").hidden = true;
+    document.body.classList.remove("auth-locked");
+  }
+
+  async function bootstrapAuth() {
+    let status;
+    try {
+      status = await api("/api/auth/status");
+    } catch {
+      showAuthGate("login", "无法连接服务器，请检查服务是否运行");
+      return;
+    }
+    state.auth = status;
+    if (!status.configured) {
+      showAuthGate("setup");
+      return;
+    }
+    if (!status.authenticated) {
+      showAuthGate("login");
+      return;
+    }
+    hideAuthGate();
+    startApp();
+  }
+
+  async function submitAuth(event) {
+    event.preventDefault();
+    const setup = state.authMode === "setup";
+    const password = $("#auth-password").value;
+    const confirm = $("#auth-confirm").value;
+    const remember = $("#auth-remember").checked;
+    const errorNode = $("#auth-error");
+    errorNode.textContent = "";
+    if (password.length < 8) {
+      errorNode.textContent = "密码至少需要 8 位";
+      return;
+    }
+    if (setup && password !== confirm) {
+      errorNode.textContent = "两次输入的密码不一致";
+      return;
+    }
+    const button = $("#auth-submit");
+    button.disabled = true;
+    try {
+      const path = setup ? "/api/auth/setup" : "/api/auth/login";
+      await api(path, {
+        method: "POST",
+        body: JSON.stringify({ password, remember }),
+      });
+      state.auth = await api("/api/auth/status");
+      hideAuthGate();
+      startApp();
+    } catch (error) {
+      errorNode.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function logout() {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      /* ignore */
+    }
+    location.reload();
+  }
+
+  async function changePassword() {
+    const current = $("#current-password").value;
+    const next = $("#new-password").value;
+    const confirm = $("#new-password-confirm").value;
+    if (next.length < 8) {
+      toast("新密码至少需要 8 位", true);
+      return;
+    }
+    if (next !== confirm) {
+      toast("两次输入的新密码不一致", true);
+      return;
+    }
+    try {
+      await api("/api/auth/password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: current, new_password: next }),
+      });
+      $("#current-password").value = "";
+      $("#new-password").value = "";
+      $("#new-password-confirm").value = "";
+      toast("密码已修改，其他设备已退出登录");
+    } catch (error) {
+      toast(error.message, true);
+    }
   }
 
   function setView(view, updateHash = true) {
@@ -117,6 +256,7 @@
     } else if (view === "settings") {
       loadSettings();
       loadPrinters();
+      loadBlacklist();
     }
   }
 
@@ -164,6 +304,17 @@
       state.printers = await api("/api/printers");
       renderPrinterOptions();
       renderStatus();
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  async function loadBlacklist() {
+    try {
+      const data = await api("/api/blacklist");
+      state.blacklist = data.items || [];
+      renderBlacklist();
+      renderChatHead();
     } catch (error) {
       console.error(error);
     }
@@ -318,7 +469,7 @@
             <div class="file-sub">${escapeHtml(item.mime || "未知类型")}</div>
           </td>
           <td>${escapeHtml(item.user_name || (item.source === "web" ? "网页" : "QQ 用户"))}
-            <div class="file-sub">${item.source === "web" ? "网页上传" : item.source === "retry" ? "重新加入" : "QQ 私聊"}</div>
+            <div class="file-sub">${item.source === "web" ? "网页上传" : item.source === "retry" ? "重新加入" : item.source === "group" ? "QQ 群聊" : "QQ 私聊"}</div>
           </td>
           <td class="mono nowrap">${escapeHtml(item.size_text || "")}</td>
           <td class="mono nowrap">${escapeHtml(formatShort(item.created_at))}</td>
@@ -370,6 +521,7 @@
     if (job.status === "completed") return ["全部成功", "ok"];
     if (job.status === "completed_with_errors") return ["部分失败", "bad"];
     if (job.status === "interrupted") return ["已中断", "warn"];
+    if (job.status === "cancelled") return ["已取消", "warn"];
     if (job.status === "failed") return ["任务失败", "bad"];
     return [job.status, ""];
   }
@@ -387,14 +539,17 @@
           <div class="job-card-head">
             <div>
               <div class="job-title">${escapeHtml(job.total)} 个文件 · ${escapeHtml(job.requester_name || job.requester_id || "未知用户")}</div>
-              <div class="job-meta">${escapeHtml(formatDate(job.created_at))} · ${job.source === "web" ? "网页发起" : "QQ 私聊发起"} · #${escapeHtml(String(job.id).slice(0, 8))}</div>
+              <div class="job-meta">${escapeHtml(formatDate(job.created_at))} · ${job.source === "web" ? "网页发起" : job.source === "group" ? "QQ 群聊发起" : "QQ 私聊发起"} · #${escapeHtml(String(job.id).slice(0, 8))}</div>
             </div>
             <span class="pill ${tone}">${escapeHtml(label)}</span>
           </div>
           <div class="job-items">${itemRows(job.items)}</div>
           <div class="job-foot">
             <span class="muted">成功 ${job.printed} · 失败 ${job.failed}${job.finished_at ? ` · ${escapeHtml(formatDate(job.finished_at))} 完成` : ""}</span>
-            ${failed ? `<button class="btn small ghost" type="button" data-retry-job="${escapeHtml(job.id)}">失败文件重新加入列表</button>` : ""}
+            <span class="job-foot-actions">
+              ${job.status === "printing" ? `<button class="btn small danger-ghost" type="button" data-cancel-job="${escapeHtml(job.id)}">取消打印</button>` : ""}
+              ${failed || (job.items || []).some((item) => item.status === "cancelled") ? `<button class="btn small ghost" type="button" data-retry-job="${escapeHtml(job.id)}">失败/取消文件重新加入</button>` : ""}
+            </span>
           </div>
         </div>`;
       })
@@ -403,7 +558,7 @@
 
   function renderConversations() {
     const list = $("#conversation-list");
-    $("#conversation-summary").textContent = `${state.conversations.length} 个私聊会话`;
+    $("#conversation-summary").textContent = `${state.conversations.length} 个会话`;
     if (!state.conversations.length) {
       list.innerHTML = '<div class="empty">暂无会话</div>';
       return;
@@ -433,7 +588,8 @@
     $("#chat-title").textContent = active ? active.title || state.activeId : "选择一个会话";
     $("#chat-subtitle").textContent = active
       ? `${state.messages.length} 条消息 · ${state.activeId}`
-      : "在左侧查看所有用户的私聊记录";
+      : "在左侧查看私聊与群聊记录";
+    renderChatHead();
 
     if (!state.activeId) {
       list.innerHTML = '<div class="empty">在左侧选择一个用户查看对话</div>';
@@ -468,6 +624,41 @@
     }
   }
 
+  function renderBlacklist() {
+    const list = $("#blacklist-list");
+    if (!list) return;
+    if (!state.blacklist.length) {
+      list.innerHTML = '<div class="muted">暂无黑名单</div>';
+      return;
+    }
+    list.innerHTML = state.blacklist
+      .map(
+        (item) => `
+        <div class="blacklist-item">
+          <span>${escapeHtml(item.name || "未命名")}
+            <span class="mono">${escapeHtml(item.user_id)}</span>
+          </span>
+          <button class="btn small ghost" type="button" data-remove-blacklist="${escapeHtml(item.user_id)}">移出</button>
+        </div>`,
+      )
+      .join("");
+  }
+
+  function renderChatHead() {
+    const button = $("#block-user-btn");
+    if (!button) return;
+    const active = state.conversations.find((item) => item.id === state.activeId);
+    if (!active || String(active.id).startsWith("group:")) {
+      button.hidden = true;
+      return;
+    }
+    const blocked = state.blacklist.some((item) => item.user_id === active.id);
+    button.hidden = false;
+    button.textContent = blocked ? "解除黑名单" : "加入黑名单";
+    button.dataset.blocked = blocked ? "1" : "0";
+    button.className = `btn small ${blocked ? "ghost" : "danger-ghost"}`;
+  }
+
   function renderSettings() {
     const config = state.settings;
     if (!config) return;
@@ -497,6 +688,8 @@
     setChecked("fit-to-page", config.fit_to_page);
     setChecked("wait-for-completion", config.wait_for_completion);
     setChecked("dry-run", config.dry_run);
+    setChecked("group-enabled", config.group_enabled);
+    setValue("group-allowed-members", (config.group_allowed_members || []).join("\n"));
     const keywords = config.keywords || {};
     setValue("kw-list", (keywords.list || []).join(", "));
     setValue("kw-delete", (keywords.delete || []).join(", "));
@@ -561,6 +754,23 @@
     }
   }
 
+  async function cancelJob(jobId) {
+    if (!window.confirm("取消当前打印任务？已经打印的页面无法撤销。")) return;
+    try {
+      await api(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+      toast("打印任务已取消");
+      await Promise.all([loadJobs(), loadStatus(), loadPending()]);
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  async function cancelActiveJob() {
+    const active = state.status && state.status.active_job;
+    if (!active) return;
+    await cancelJob(active.id);
+  }
+
   async function retryJob(jobId) {
     try {
       const result = await api(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
@@ -569,6 +779,57 @@
       await Promise.all([loadPending(), loadJobs(), loadStatus()]);
     } catch (error) {
       toast(error.message, true);
+    }
+  }
+
+  async function addBlacklist() {
+    const userId = $("#blacklist-input").value.trim();
+    const name = $("#blacklist-name").value.trim();
+    if (!userId) {
+      toast("请填写用户 OpenID", true);
+      return;
+    }
+    try {
+      await api("/api/blacklist", {
+        method: "POST",
+        body: JSON.stringify({ user_id: userId, name }),
+      });
+      $("#blacklist-input").value = "";
+      $("#blacklist-name").value = "";
+      await loadBlacklist();
+      toast("已加入黑名单");
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  async function removeBlacklist(userId) {
+    try {
+      await api(`/api/blacklist/${encodeURIComponent(userId)}`, { method: "DELETE" });
+      await loadBlacklist();
+      toast("已移出黑名单");
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  async function toggleActiveBlock() {
+    const active = state.conversations.find((item) => item.id === state.activeId);
+    if (!active) return;
+    const blocked = state.blacklist.some((item) => item.user_id === active.id);
+    if (blocked) {
+      await removeBlacklist(active.id);
+    } else {
+      try {
+        await api("/api/blacklist", {
+          method: "POST",
+          body: JSON.stringify({ user_id: active.id, name: active.title || "" }),
+        });
+        await loadBlacklist();
+        toast("已加入黑名单");
+      } catch (error) {
+        toast(error.message, true);
+      }
     }
   }
 
@@ -592,6 +853,8 @@
       fit_to_page: $("#fit-to-page").checked,
       wait_for_completion: $("#wait-for-completion").checked,
       dry_run: $("#dry-run").checked,
+      group_enabled: $("#group-enabled").checked,
+      group_allowed_members: splitKeywords($("#group-allowed-members").value),
       print_timeout: Number($("#print-timeout").value),
       keywords: {
         list: splitKeywords($("#kw-list").value),
@@ -686,8 +949,13 @@
         console.error(error);
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       state.ws = null;
+      if (event && event.code === 4401) {
+        showAuthGate("login", "登录已过期，请重新登录");
+        return;
+      }
+      if (!state.started) return;
       setTimeout(connectWS, 3000);
     };
     ws.onerror = () => {
@@ -729,6 +997,13 @@
 
   // ------------------------------------------------------------------- events
   function bindEvents() {
+    $("#auth-form").addEventListener("submit", submitAuth);
+    $("#logout-btn").addEventListener("click", logout);
+    $("#change-password-btn").addEventListener("click", changePassword);
+    $("#blacklist-add-btn").addEventListener("click", addBlacklist);
+    $("#block-user-btn").addEventListener("click", toggleActiveBlock);
+    $("#cancel-active-btn").addEventListener("click", cancelActiveJob);
+
     $$(".nav-item").forEach((button) => {
       button.addEventListener("click", () => setView(button.dataset.view));
     });
@@ -773,8 +1048,15 @@
     });
 
     $("#jobs-list").addEventListener("click", (event) => {
-      const button = event.target.closest("[data-retry-job]");
-      if (button) retryJob(button.dataset.retryJob);
+      const retry = event.target.closest("[data-retry-job]");
+      if (retry) retryJob(retry.dataset.retryJob);
+      const cancel = event.target.closest("[data-cancel-job]");
+      if (cancel) cancelJob(cancel.dataset.cancelJob);
+    });
+
+    $("#blacklist-list").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-remove-blacklist]");
+      if (button) removeBlacklist(button.dataset.removeBlacklist);
     });
 
     $("#conversation-list").addEventListener("click", (event) => {
@@ -812,8 +1094,9 @@
     });
   }
 
-  async function init() {
-    bindEvents();
+  async function startApp() {
+    if (state.started) return;
+    state.started = true;
     const initialView = location.hash.replace(/^#/, "");
     if (VIEWS[initialView]) setView(initialView);
     await Promise.allSettled([
@@ -823,12 +1106,20 @@
       loadSettings(),
       loadPrinters(),
       loadConversations(),
+      loadBlacklist(),
     ]);
     connectWS();
-    setInterval(loadStatus, 5000);
-    state.messageTimer = setInterval(() => {
-      if (state.view === "chats" && state.activeId) loadMessages(state.activeId, true);
-    }, 6000);
+    if (!state.statusTimer) {
+      state.statusTimer = setInterval(loadStatus, 5000);
+      state.messageTimer = setInterval(() => {
+        if (state.view === "chats" && state.activeId) loadMessages(state.activeId, true);
+      }, 6000);
+    }
+  }
+
+  function init() {
+    bindEvents();
+    bootstrapAuth();
   }
 
   init();

@@ -28,15 +28,26 @@ class FakePrinter:
             raise PrinterError("模拟打印失败")
         return {"ok": True, "job_id": "fake-1", "detail": "fake ok"}
 
+    def current_job_id(self, printer_name: str) -> str:
+        return "fake-1"
+
+    def cancel_job(self, printer_name: str = "", job_id: str = "") -> None:
+        return None
+
 
 class FakeQQ:
     def __init__(self):
         self.online = True
         self.sent: list[dict] = []
+        self.group_sent: list[dict] = []
 
     async def send_text(self, **kwargs):
         self.sent.append(kwargs)
         return {"id": f"fake-{len(self.sent)}"}
+
+    async def send_group_text(self, **kwargs):
+        self.group_sent.append(kwargs)
+        return {"id": f"fake-group-{len(self.group_sent)}"}
 
 
 async def add_file(ctx: SimpleNamespace, name: str, content: bytes = b"paper", user: str = "u1") -> dict:

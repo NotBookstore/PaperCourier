@@ -8,7 +8,29 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
-<body>
+<body class="auth-locked">
+  <div class="auth-gate" id="auth-gate">
+    <form class="auth-card" id="auth-form">
+      <div class="brand-mark">PC</div>
+      <h1>PaperCourier</h1>
+      <p class="muted" id="auth-subtitle">首次使用，请设置网页密码</p>
+      <label class="field">
+        <span id="auth-password-label">设置密码</span>
+        <input id="auth-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+      </label>
+      <label class="field" id="auth-confirm-field">
+        <span>确认密码</span>
+        <input id="auth-confirm" type="password" minlength="8" maxlength="128" autocomplete="new-password">
+      </label>
+      <label class="check">
+        <input id="auth-remember" type="checkbox" checked>
+        <span>记住此设备（一年内免登录）</span>
+      </label>
+      <button class="btn primary auth-submit" id="auth-submit" type="submit">进入管理台</button>
+      <p class="muted auth-error" id="auth-error"></p>
+    </form>
+  </div>
+
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
@@ -37,6 +59,7 @@
       <div class="side-foot">
         <span class="pill" id="side-qq">QQ 离线</span>
         <span class="muted" id="side-version"></span>
+        <button class="link-btn" id="logout-btn" type="button">退出登录</button>
       </div>
     </aside>
 
@@ -97,7 +120,10 @@
               <h2>正在打印</h2>
               <p class="muted" id="active-job-summary"></p>
             </div>
-            <span class="pill warn" id="active-job-badge">打印中</span>
+            <div class="panel-actions">
+              <span class="pill warn" id="active-job-badge">打印中</span>
+              <button class="btn small danger-ghost" id="cancel-active-btn" type="button">取消打印</button>
+            </div>
           </div>
           <div class="progress"><span id="active-progress"></span></div>
           <div class="job-items" id="active-items"></div>
@@ -110,7 +136,7 @@
             <div class="panel-head compact">
               <div>
                 <h2>所有用户</h2>
-                <p class="muted" id="conversation-summary">私聊会话</p>
+                <p class="muted" id="conversation-summary">私聊与群聊会话</p>
               </div>
             </div>
             <div class="conversation-list" id="conversation-list"></div>
@@ -119,8 +145,9 @@
             <div class="chat-head" id="chat-head">
               <div>
                 <h2 id="chat-title">选择一个会话</h2>
-                <p class="muted" id="chat-subtitle">在左侧查看所有用户的私聊记录</p>
+                <p class="muted" id="chat-subtitle">在左侧查看私聊与群聊记录</p>
               </div>
+              <button class="btn small danger-ghost" id="block-user-btn" type="button" hidden>加入黑名单</button>
             </div>
             <div class="message-list" id="message-list">
               <div class="empty">暂无会话</div>
@@ -281,6 +308,73 @@
               </label>
             </div>
             <p class="muted">删除命令格式：<code>删除 3</code>，数字对应预打印列表里的序号。</p>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>QQ 群聊</h2>
+                <p class="muted">群成员需要 @机器人 才能操作。默认关闭，避免陌生人使用打印机。</p>
+              </div>
+            </div>
+            <label class="check">
+              <input id="group-enabled" type="checkbox">
+              <span>允许群聊使用（仅限下方名单中的成员）</span>
+            </label>
+            <label class="field">
+              <span>允许操作群的成员 OpenID（逗号或换行分隔，最多 200 个）</span>
+              <textarea id="group-allowed-members" rows="4" placeholder="在「会话」里找到群成员消息后，复制其 OpenID"></textarea>
+            </label>
+            <p class="muted">成员的 OpenID 会出现在群聊会话的消息记录里。名单为空时不会响应任何群命令。</p>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>黑名单</h2>
+                <p class="muted">黑名单中的用户私聊或群聊都无法加入文件、查看列表或发起打印</p>
+              </div>
+            </div>
+            <div class="grid two">
+              <label class="field">
+                <span>用户 OpenID</span>
+                <input id="blacklist-input" type="text" placeholder="粘贴 QQ 用户或群成员 OpenID">
+              </label>
+              <label class="field">
+                <span>备注（可选）</span>
+                <input id="blacklist-name" type="text" placeholder="例如：广告账号">
+              </label>
+            </div>
+            <div class="form-actions">
+              <button class="btn ghost" id="blacklist-add-btn" type="button">加入黑名单</button>
+            </div>
+            <div class="blacklist" id="blacklist-list"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>网页安全</h2>
+                <p class="muted">修改密码会退出其他设备上的登录；本机可用「记住此设备」保持一年。</p>
+              </div>
+            </div>
+            <div class="grid two">
+              <label class="field">
+                <span>当前密码</span>
+                <input id="current-password" type="password" autocomplete="current-password">
+              </label>
+              <label class="field">
+                <span>新密码（至少 8 位）</span>
+                <input id="new-password" type="password" minlength="8" maxlength="128" autocomplete="new-password">
+              </label>
+              <label class="field">
+                <span>确认新密码</span>
+                <input id="new-password-confirm" type="password" minlength="8" maxlength="128" autocomplete="new-password">
+              </label>
+            </div>
+            <div class="form-actions">
+              <button class="btn ghost" id="change-password-btn" type="button">修改密码</button>
+            </div>
           </div>
 
           <div class="form-actions sticky-actions">

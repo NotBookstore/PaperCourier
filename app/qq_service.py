@@ -54,6 +54,8 @@ class QQBotService:
         self._source = "none"
         self._client: QQClient | None = None
         self._task: asyncio.Task[None] | None = None
+        self._event_task: asyncio.Task[None] | None = None
+        self._event_queue: asyncio.Queue[dict[str, Any]] | None = None
         self._ws: ClientConnection | None = None
         self._session_id: str | None = None
         self._seq: int | None = None
@@ -153,6 +155,13 @@ class QQBotService:
             await self._update(status="error", detail=exc.message, last_error=exc.message)
             raise
 
+        # The receive loop must never be blocked by attachment downloads or
+        # command handling: QQ closes the gateway if heartbeats are not ACKed
+        # within 2.5 intervals, and event redelivery is not guaranteed.
+        self._event_queue = asyncio.Queue(maxsize=256)
+        self._event_task = asyncio.create_task(
+            self._event_worker(), name="papercourier-qq-events"
+        )
         self._task = asyncio.create_task(self._run(), name="papercourier-qq-gateway")
         return self.status()
 
@@ -164,6 +173,19 @@ class QQBotService:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+        event_task = self._event_task
+        self._event_task = None
+        if event_task is not None:
+            event_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await event_task
+        queue = self._event_queue
+        self._event_queue = None
+        if queue is not None:
+            while not queue.empty():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                    queue.task_done()
         ws = self._ws
         self._ws = None
         if ws is not None:
@@ -314,6 +336,21 @@ class QQBotService:
                     await heartbeat
                 self._ws = None
 
+    async def _event_worker(self) -> None:
+        queue = self._event_queue
+        if queue is None:
+            return
+        while True:
+            event = await queue.get()
+            try:
+                await self.on_event(event)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Failed to process QQ event %s", event.get("type"))
+            finally:
+                queue.task_done()
+
     async def _heartbeat_loop(self, ws: ClientConnection, interval: float) -> None:
         try:
             while True:
@@ -372,7 +409,7 @@ class QQBotService:
             self._last_ack = time.monotonic()
             await self._update(
                 status="online",
-                detail="QQ 网关已连接，等待私聊消息",
+                detail="QQ 网关已连接，等待私聊或群聊消息",
                 bot_name=str(user.get("username") or "PaperCourier"),
                 bot_id=str(user.get("id") or ""),
                 connected_at=iso_now(),
@@ -387,14 +424,21 @@ class QQBotService:
 
         if event_type:
             self._status["last_event_at"] = iso_now()
+            queue = self._event_queue
+            if queue is None:
+                queue = asyncio.Queue(maxsize=256)
+                self._event_queue = queue
+            event = {
+                "id": payload.get("id"),
+                "type": event_type,
+                "data": data if isinstance(data, dict) else {},
+                "seq": seq,
+            }
             try:
-                await self.on_event(
-                    {
-                        "id": payload.get("id"),
-                        "type": event_type,
-                        "data": data if isinstance(data, dict) else {},
-                        "seq": seq,
-                    }
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                log.error(
+                    "QQ event queue is full, dropped %s event %s",
+                    event_type,
+                    payload.get("id"),
                 )
-            except Exception:
-                log.exception("Failed to process QQ event %s", event_type)

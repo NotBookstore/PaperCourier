@@ -1,3 +1,3 @@
-"""PaperCourier - a QQ bot that turns private-chat files into printed paper."""
+"""PaperCourier - a QQ bot that turns private/group files into printed paper."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

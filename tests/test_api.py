@@ -17,7 +17,13 @@ def make_client(tmp_path: Path) -> TestClient:
         dry_run=True,
     )
     app = create_app(settings)
-    return TestClient(app)
+    client = TestClient(app)
+    response = client.post(
+        "/api/auth/setup",
+        json={"password": "test-password", "remember": True},
+    )
+    assert response.status_code == 200
+    return client
 
 
 def test_web_workflow(tmp_path):
@@ -58,6 +64,22 @@ def test_web_workflow(tmp_path):
         assert client.get("/api/pending").json()["count"] == 0
         assert not any((tmp_path / "data" / "files").iterdir())
         assert client.get(f"/api/files/pending/{file_id}").status_code == 404
+
+
+def test_blacklist_api(tmp_path):
+    with make_client(tmp_path) as client:
+        added = client.post(
+            "/api/blacklist", json={"user_id": "bad-user", "name": "广告账号"}
+        )
+        assert added.status_code == 200
+        assert added.json()["item"]["user_id"] == "bad-user"
+        items = client.get("/api/blacklist").json()["items"]
+        assert [item["user_id"] for item in items] == ["bad-user"]
+
+        removed = client.delete("/api/blacklist/bad-user")
+        assert removed.status_code == 200
+        assert client.get("/api/blacklist").json()["items"] == []
+        assert client.delete("/api/blacklist/bad-user").status_code == 404
 
 
 def test_settings_validation_and_qq_reconnect_error(tmp_path):

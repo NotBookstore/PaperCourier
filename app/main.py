@@ -7,12 +7,23 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import (
+    Body,
+    FastAPI,
+    File,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from . import __version__
+from .auth import AuthError, AuthService
 from .bot import BotService
 from .config import AppSettings
 from .credentials import CredentialStore
@@ -44,6 +55,35 @@ class ConnectBody(BaseModel):
         if not value:
             raise ValueError("不能为空")
         return value
+
+
+class PasswordBody(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    remember: bool = True
+
+
+class ChangePasswordBody(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+class BlacklistBody(BaseModel):
+    user_id: str = Field(min_length=1, max_length=80)
+    name: str = Field(default="", max_length=80)
+
+
+def _set_session_cookie(
+    response: Response, request: Request, token: str, remember: bool, ttl: int
+) -> None:
+    response.set_cookie(
+        "pc_session",
+        token,
+        max_age=ttl if remember else None,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+        path="/",
+    )
 
 
 def configure_logging(settings: AppSettings) -> None:
@@ -83,6 +123,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     settings.ensure_directories()
 
     db = Database(settings.db_path)
+    auth = AuthService(db, settings.auth_path)
     settings_store = SettingsStore(settings.settings_path)
     files = FileStore(settings.files_dir)
     hub = EventHub()
@@ -151,6 +192,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.db = db
+    app.state.auth = auth
     app.state.store = settings_store
     app.state.files = files
     app.state.hub = hub
@@ -167,6 +209,19 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    @app.middleware("http")
+    async def require_web_password(request, call_next):
+        path = request.url.path
+        if path.startswith("/api/") and not path.startswith("/api/auth/"):
+            if not auth.configured():
+                return JSONResponse(
+                    {"detail": "首次使用，请先设置网页密码"}, status_code=401
+                )
+            session = auth.resolve(request.cookies.get("pc_session"))
+            if session is None:
+                return JSONResponse({"detail": "请先登录网页管理台"}, status_code=401)
+        return await call_next(request)
+
     # ------------------------------------------------------------------ pages
     @app.get("/", include_in_schema=False)
     async def index() -> FileResponse:
@@ -176,7 +231,102 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     async def favicon() -> FileResponse:
         return FileResponse(WEB_DIR / "favicon.svg")
 
+    @app.get("/healthz", include_in_schema=False)
+    async def healthz() -> dict[str, bool]:
+        return {"ok": True}
+
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+    # ------------------------------------------------------------------- auth
+    @app.get("/api/auth/status")
+    async def auth_status(request: Request) -> dict[str, Any]:
+        session = auth.resolve(request.cookies.get("pc_session"))
+        configured = auth.configured()
+        return {
+            "configured": configured,
+            "authenticated": session is not None,
+            "remember": bool(session and session.get("remember")),
+            "expires_at": session.get("expires_at") if session else None,
+        }
+
+    @app.post("/api/auth/setup")
+    async def auth_setup(
+        body: PasswordBody, request: Request, response: Response
+    ) -> dict[str, Any]:
+        if auth.configured():
+            raise HTTPException(status_code=400, detail="网页密码已经设置过了")
+        try:
+            auth.setup(body.password)
+        except AuthError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        token, ttl, expires_at = auth.create_session(body.remember)
+        _set_session_cookie(response, request, token, body.remember, ttl)
+        return {"ok": True, "remember": body.remember, "expires_at": expires_at}
+
+    @app.post("/api/auth/login")
+    async def auth_login(
+        body: PasswordBody, request: Request, response: Response
+    ) -> dict[str, Any]:
+        if not auth.configured():
+            raise HTTPException(status_code=400, detail="请先设置网页密码")
+        if not auth.verify(body.password):
+            await asyncio.sleep(0.4)
+            raise HTTPException(status_code=401, detail="密码不正确")
+        auth.revoke(request.cookies.get("pc_session"))
+        token, ttl, expires_at = auth.create_session(body.remember)
+        _set_session_cookie(response, request, token, body.remember, ttl)
+        return {"ok": True, "remember": body.remember, "expires_at": expires_at}
+
+    @app.post("/api/auth/logout")
+    async def auth_logout(request: Request, response: Response) -> dict[str, Any]:
+        auth.revoke(request.cookies.get("pc_session"))
+        response.delete_cookie("pc_session", path="/")
+        return {"ok": True}
+
+    @app.get("/api/auth/session")
+    async def auth_session(request: Request) -> dict[str, Any]:
+        session = auth.resolve(request.cookies.get("pc_session"))
+        return {
+            "configured": auth.configured(),
+            "authenticated": session is not None,
+            "remember": bool(session and session.get("remember")),
+            "expires_at": session.get("expires_at") if session else None,
+        }
+
+    @app.post("/api/auth/password")
+    async def auth_change_password(
+        body: ChangePasswordBody, request: Request, response: Response
+    ) -> dict[str, Any]:
+        session = auth.resolve(request.cookies.get("pc_session"))
+        if session is None:
+            raise HTTPException(status_code=401, detail="请先登录网页管理台")
+        try:
+            auth.change_password(body.current_password, body.new_password)
+        except AuthError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        remember = bool(session.get("remember"))
+        token, ttl, expires_at = auth.create_session(remember)
+        _set_session_cookie(response, request, token, remember, ttl)
+        return {"ok": True, "remember": remember, "expires_at": expires_at}
+
+    # -------------------------------------------------------------- blacklist
+    @app.get("/api/blacklist")
+    async def blacklist() -> dict[str, Any]:
+        return {"items": db.list_blacklist()}
+
+    @app.post("/api/blacklist")
+    async def add_blacklist(body: BlacklistBody) -> dict[str, Any]:
+        user_id = body.user_id.strip()
+        if not user_id:
+            raise HTTPException(status_code=400, detail="用户 ID 不能为空")
+        return {"item": db.add_blacklist(user_id, body.name.strip())}
+
+    @app.delete("/api/blacklist/{user_id}")
+    async def remove_blacklist(user_id: str) -> dict[str, Any]:
+        removed = db.remove_blacklist(user_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="黑名单中没有这个用户")
+        return {"ok": True}
 
     # ----------------------------------------------------------------- status
     @app.get("/api/status")
@@ -263,6 +413,13 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     async def retry_job(job_id: str) -> dict[str, Any]:
         try:
             return await queue.requeue_failed(job_id)
+        except QueueError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    async def cancel_job(job_id: str) -> dict[str, Any]:
+        try:
+            return {"job": await queue.cancel_job(job_id)}
         except QueueError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
@@ -384,6 +541,11 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     # ------------------------------------------------------------------ socket
     @app.websocket("/ws")
     async def websocket(websocket: WebSocket) -> None:
+        if not auth.configured() or auth.resolve(
+            websocket.cookies.get("pc_session")
+        ) is None:
+            await websocket.close(code=4401)
+            return
         await hub.connect(websocket)
         try:
             await hub.send(

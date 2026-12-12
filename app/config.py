@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-# 1 << 25 = GROUP_AND_C2C_EVENT. PaperCourier listens to C2C (private) messages.
+# 1 << 25 = GROUP_AND_C2C_EVENT. PaperCourier listens to private and group messages.
 DEFAULT_INTENTS = 1 << 25
 
 
@@ -78,6 +78,10 @@ class AppSettings:
     @property
     def settings_path(self) -> Path:
         return self.data_dir / "settings.json"
+
+    @property
+    def auth_path(self) -> Path:
+        return self.data_dir / "auth.json"
 
     @property
     def log_path(self) -> Path:

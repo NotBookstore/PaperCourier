@@ -23,6 +23,6 @@ VOLUME ["/app/data"]
 EXPOSE 8790
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/api/status', timeout=8)"
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/healthz', timeout=8)"
 
 CMD ["python", "run.py"]

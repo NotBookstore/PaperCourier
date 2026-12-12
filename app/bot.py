@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from .db import Database
@@ -19,8 +20,19 @@ log = logging.getLogger(__name__)
 MAX_QQ_TEXT = 1800
 
 
+@dataclass(slots=True)
+class ChatTarget:
+    kind: str  # "qq" (private chat) or "group"
+    id: str  # user openid or group openid
+    conversation_id: str
+    title: str
+    actor_id: str
+    actor_name: str
+    msg_id: str
+
+
 class BotService:
-    """Handle private-chat messages: collect files, list/delete them, print."""
+    """Handle private and group messages: collect files, list/delete, print."""
 
     def __init__(
         self,
@@ -40,27 +52,84 @@ class BotService:
         self.hub = hub
 
     async def handle_event(self, event: dict[str, Any]) -> None:
-        if str(event.get("type") or "") != "C2C_MESSAGE_CREATE":
-            return
+        event_type = str(event.get("type") or "")
         data = event.get("data")
         if not isinstance(data, dict):
             return
+        if event_type == "C2C_MESSAGE_CREATE":
+            await self._handle_c2c(data)
+        elif event_type == "GROUP_AT_MESSAGE_CREATE":
+            await self._handle_group(data)
+
+    # ----------------------------------------------------------------- targets
+    async def _handle_c2c(self, data: dict[str, Any]) -> None:
         author = data.get("author") if isinstance(data.get("author"), dict) else {}
         user_id = str(author.get("user_openid") or author.get("id") or "").strip()
         if not user_id:
             log.warning("C2C message has no user openid/id")
             return
         user_name = str(author.get("username") or "").strip() or f"QQ 用户 {user_id[-6:]}"
+        target = ChatTarget(
+            kind="qq",
+            id=user_id,
+            conversation_id=user_id,
+            title=user_name,
+            actor_id=user_id,
+            actor_name=user_name,
+            msg_id=str(data.get("id") or "").strip(),
+        )
+        await self._process(target, data)
+
+    async def _handle_group(self, data: dict[str, Any]) -> None:
+        group_id = str(data.get("group_openid") or data.get("group_id") or "").strip()
+        if not group_id:
+            log.warning("Group message has no group openid")
+            return
+        author = data.get("author") if isinstance(data.get("author"), dict) else {}
+        member_id = str(
+            author.get("member_openid") or author.get("id") or ""
+        ).strip()
+        if not member_id:
+            log.warning("Group message has no member openid")
+            return
+        member_name = (
+            str(author.get("member_name") or author.get("username") or "").strip()
+            or f"群成员 {member_id[-6:]}"
+        )
+        group_name = str(data.get("group_name") or "").strip()
+        title = group_name or f"群聊 {group_id[-6:]}"
+        target = ChatTarget(
+            kind="group",
+            id=group_id,
+            conversation_id=f"group:{group_id}",
+            title=title,
+            actor_id=member_id,
+            actor_name=member_name,
+            msg_id=str(data.get("id") or "").strip(),
+        )
+        await self._process(target, data)
+
+    async def _process(self, target: ChatTarget, data: dict[str, Any]) -> None:
         content = str(data.get("content") or "").strip()
+        if target.kind == "group":
+            content = re.sub(r"^<@!?[^>]+>\s*", "", content).strip()
+            content = re.sub(r"^@\S+\s+", "", content).strip()
         attachments = [
             item
             for item in (data.get("attachments") or [])
             if isinstance(item, dict) and str(item.get("url") or "").strip()
         ]
 
-        self.db.upsert_conversation(user_id, user_name)
-        message_id = str(data.get("id") or "").strip()
-        external_id = f"qq:{message_id or hashlib.sha1(json.dumps(data, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()}"
+        self.db.upsert_conversation(target.conversation_id, target.title)
+        message_id = target.msg_id
+        external_id = (
+            f"qq:{message_id}"
+            if message_id
+            else "qq:"
+            + hashlib.sha1(
+                json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+        )
 
         attachment_meta = [
             {
@@ -79,7 +148,7 @@ class BotService:
             display = "[空消息]"
 
         saved, inserted = self.db.add_message(
-            user_id,
+            target.conversation_id,
             {
                 "role": "user",
                 "content": display,
@@ -94,20 +163,46 @@ class BotService:
             log.debug("Ignored duplicate QQ message %s", message_id)
             return
         if message_id:
-            self.db.set_reply_context(user_id, message_id)
+            self.db.set_reply_context(target.conversation_id, message_id)
         await self.hub.broadcast(
             "message.created",
-            {"message": saved, "conversation": self.db.get_conversation(user_id)},
+            {
+                "message": saved,
+                "conversation": self.db.get_conversation(target.conversation_id),
+            },
         )
 
+        if self.db.is_blacklisted(target.actor_id):
+            log.info("Ignored message from blacklisted user %s", target.actor_id)
+            return
+
+        if target.kind == "group" and not self._group_allowed(target.actor_id):
+            log.info("Ignored group command from unauthorized member %s", target.actor_id)
+            return
+
         if attachments:
-            await self._handle_attachments(user_id, user_name, attachments)
+            await self._handle_attachments(target, attachments)
         elif content:
-            await self._handle_command(user_id, user_name, content)
+            await self._handle_command(target, content)
+
+    def _group_allowed(self, member_id: str) -> bool:
+        config = self.settings.get()
+        if not bool(config.get("group_enabled")):
+            return False
+        allowed = config.get("group_allowed_members") or []
+        return member_id in {str(item) for item in allowed}
+
+    async def _reply(self, target: ChatTarget, text: str) -> None:
+        if target.kind == "group":
+            await self.messenger.send_group(target.id, clip_text(text))
+        else:
+            await self.messenger.send(
+                target.id, clip_text(text), user_name=target.actor_name
+            )
 
     # ------------------------------------------------------------------ files
     async def _handle_attachments(
-        self, user_id: str, user_name: str, attachments: list[dict[str, Any]]
+        self, target: ChatTarget, attachments: list[dict[str, Any]]
     ) -> None:
         config = self.settings.get()
         max_bytes = int(config["max_file_mb"]) * 1024 * 1024
@@ -136,9 +231,9 @@ class BotService:
 
             try:
                 await self.queue.add_pending(
-                    user_id=user_id,
-                    user_name=user_name,
-                    source="qq",
+                    user_id=target.actor_id,
+                    user_name=target.actor_name,
+                    source=target.kind,
                     file_info=info,
                 )
                 added += 1
@@ -162,72 +257,69 @@ class BotService:
             lines = errors[:5]
         else:
             lines = ["没有收到可打印的文件。"]
-        await self.messenger.send(user_id, clip_text("\n".join(lines)), user_name=user_name)
+        await self._reply(target, "\n".join(lines))
 
     # --------------------------------------------------------------- commands
-    async def _handle_command(self, user_id: str, user_name: str, content: str) -> None:
+    async def _handle_command(self, target: ChatTarget, content: str) -> None:
         keywords = self.settings.get()["keywords"]
         command = content.strip()
 
         if command in keywords["list"]:
-            await self._show_pending(user_id, user_name)
+            await self._show_pending(target)
             return
         index = parse_delete_index(command, keywords["delete"])
         if index is not None:
-            await self._delete_pending(user_id, user_name, index)
+            await self._delete_pending(target, index)
             return
         if command in keywords["print"]:
-            await self._print_pending(user_id, user_name)
+            await self._print_pending(target)
             return
         if command in keywords["help"]:
-            await self.messenger.send(user_id, self._help_text(), user_name=user_name)
+            await self._reply(target, self._help_text())
 
-    async def _show_pending(self, user_id: str, user_name: str) -> None:
+    async def _show_pending(self, target: ChatTarget) -> None:
         view = self.queue.pending_view()
         if view["count"] == 0:
-            await self.messenger.send(user_id, "预打印列表是空的。", user_name=user_name)
+            await self._reply(target, "预打印列表是空的。")
             return
         lines = [f"预打印列表（{view['count']} 个文件）："]
         for item in view["items"]:
             lines.append(f"{item['index']}. {item['original_name']}")
-        await self.messenger.send(user_id, clip_text("\n".join(lines)), user_name=user_name)
+        await self._reply(target, "\n".join(lines))
 
-    async def _delete_pending(self, user_id: str, user_name: str, index: int) -> None:
+    async def _delete_pending(self, target: ChatTarget, index: int) -> None:
         view = self.queue.pending_view()
         if index < 1 or index > view["count"]:
-            await self.messenger.send(
-                user_id,
+            await self._reply(
+                target,
                 f"序号超出范围，当前预打印列表里有 {view['count']} 个文件。",
-                user_name=user_name,
             )
             return
-        target = view["items"][index - 1]
+        target_item = view["items"][index - 1]
         try:
-            result = await self.queue.delete_pending(str(target["id"]))
+            result = await self.queue.delete_pending(str(target_item["id"]))
         except QueueError as exc:
-            await self.messenger.send(user_id, exc.message, user_name=user_name)
+            await self._reply(target, exc.message)
             return
-        await self.messenger.send(
-            user_id,
+        await self._reply(
+            target,
             f"已删除第 {index} 个文件：{result['deleted']}。"
             f"预打印列表里面有 {result['count']} 个文件",
-            user_name=user_name,
         )
 
-    async def _print_pending(self, user_id: str, user_name: str) -> None:
+    async def _print_pending(self, target: ChatTarget) -> None:
         try:
             job = await self.queue.create_job(
-                requester_id=user_id,
-                requester_name=user_name,
-                source="qq",
+                requester_id=target.id if target.kind == "group" else target.actor_id,
+                requester_name=target.actor_name,
+                source=target.kind,
             )
         except QueueError as exc:
-            await self.messenger.send(user_id, exc.message, user_name=user_name)
+            await self._reply(target, exc.message)
             return
-        await self.messenger.send(
-            user_id,
+        await self._reply(
+            target,
             f"开始打印，共 {job['total']} 个文件。打印进度会逐个汇报。",
-            user_name=user_name,
         )
         self.queue.launch(job)
 
@@ -236,7 +328,6 @@ class BotService:
         list_word = keywords["list"][0]
         delete_word = keywords["delete"][0]
         print_word = keywords["print"][0]
-        help_word = keywords["help"][0]
         return (
             "PaperCourier 使用说明\n"
             "1. 直接发送文件或图片，加入预打印列表\n"

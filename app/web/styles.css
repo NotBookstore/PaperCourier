@@ -483,3 +483,70 @@ code {
   .btn.primary:hover { color: #042f2c; }
   .toast { background: #e6edf3; color: #0f1418; }
 }
+
+/* ------------------------------------------------------------------ auth */
+body.auth-locked .app { display: none; }
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+}
+.auth-gate[hidden] { display: none; }
+.auth-card {
+  width: min(400px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 30px 28px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 18px 50px rgba(16, 24, 40, 0.12);
+}
+.auth-card h1 { margin: 0; font-size: 21px; }
+.auth-card .brand-mark { width: 42px; height: 42px; }
+.auth-card .field { color: var(--text); }
+.auth-submit { width: 100%; margin-top: 4px; }
+.auth-error { min-height: 18px; color: var(--danger); font-size: 12px; }
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.link-btn:hover { color: var(--danger); text-decoration: underline; }
+
+/* ------------------------------------------------------------- extra bits */
+.chat-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.field textarea {
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  resize: vertical;
+  outline: none;
+}
+.field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
+.blacklist { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.blacklist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.blacklist-item .mono { color: var(--muted); font-size: 11px; }
+.status.cancelled { background: var(--warn-weak); color: var(--warn); }
+.job-foot-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }

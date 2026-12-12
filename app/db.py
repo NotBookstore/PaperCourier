@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .timeutil import iso_now
+from .timeutil import iso_now, parse_iso, utc_now
 
 
 SCHEMA = """
@@ -87,6 +87,19 @@ CREATE TABLE IF NOT EXISTS print_items (
 
 CREATE INDEX IF NOT EXISTS idx_items_job
     ON print_items(job_id, position);
+
+CREATE TABLE IF NOT EXISTS blacklist (
+    user_id     TEXT PRIMARY KEY,
+    name        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS web_sessions (
+    id          TEXT PRIMARY KEY,
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT NOT NULL,
+    remember    INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -551,3 +564,88 @@ class Database:
             ).fetchall()
             for row in rows:
                 conn.execute("DELETE FROM print_jobs WHERE id = ?", (row["id"],))
+
+    # ---------------------------------------------------------------- blacklist
+    def list_blacklist(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM blacklist ORDER BY created_at ASC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def is_blacklisted(self, user_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM blacklist WHERE user_id = ?", (str(user_id),)
+            ).fetchone()
+        return row is not None
+
+    def add_blacklist(self, user_id: str, name: str = "") -> dict[str, Any]:
+        user_id = str(user_id or "").strip()
+        if not user_id:
+            raise ValueError("缺少用户 ID")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO blacklist (user_id, name, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET name = excluded.name
+                """,
+                (user_id, str(name or "")[:80], iso_now()),
+            )
+            row = conn.execute(
+                "SELECT * FROM blacklist WHERE user_id = ?", (user_id,)
+            ).fetchone()
+        return dict(row) if row else {"user_id": user_id, "name": name}
+
+    def remove_blacklist(self, user_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM blacklist WHERE user_id = ?", (str(user_id),)
+            )
+            return cursor.rowcount > 0
+
+    # ------------------------------------------------------------- web sessions
+    def create_web_session(
+        self, session_id: str, *, expires_at: str, remember: bool
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM web_sessions WHERE expires_at < ?", (iso_now(),)
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO web_sessions
+                    (id, created_at, expires_at, remember)
+                VALUES (?, ?, ?, ?)
+                """,
+                (str(session_id), iso_now(), str(expires_at), 1 if remember else 0),
+            )
+
+    def get_web_session(self, session_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM web_sessions WHERE id = ?", (str(session_id),)
+            ).fetchone()
+        if row is None:
+            return None
+        expires = parse_iso(row["expires_at"])
+        if expires is None or expires <= utc_now():
+            with self._lock, self._connect() as conn:
+                conn.execute(
+                    "DELETE FROM web_sessions WHERE id = ?", (str(session_id),)
+                )
+            return None
+        item = dict(row)
+        item["remember"] = bool(item.get("remember"))
+        return item
+
+    def delete_web_session(self, session_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM web_sessions WHERE id = ?", (str(session_id),)
+            )
+
+    def delete_all_web_sessions(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM web_sessions")
