@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f766e">
+  <title>PaperCourier · QQ 打印收发台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">PC</div>
+        <div class="brand-text">
+          <strong>PaperCourier</strong>
+          <span>QQ 打印收发台</span>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <button class="nav-item is-active" data-view="overview">
+          <span class="nav-dot"></span>概览
+        </button>
+        <button class="nav-item" data-view="chats">
+          <span class="nav-dot"></span>会话
+        </button>
+        <button class="nav-item" data-view="jobs">
+          <span class="nav-dot"></span>打印记录
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-dot"></span>设置
+        </button>
+      </nav>
+
+      <div class="side-foot">
+        <span class="pill" id="side-qq">QQ 离线</span>
+        <span class="muted" id="side-version"></span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="view-title">概览</h1>
+          <p class="subtitle" id="view-subtitle">所有用户共享同一个预打印列表</p>
+        </div>
+        <div class="top-actions">
+          <span class="pill" id="printer-pill">打印机未检测</span>
+          <button class="btn ghost" id="refresh-btn" type="button">刷新</button>
+        </div>
+      </header>
+
+      <section class="view is-active" id="view-overview">
+        <div class="stats" id="stats"></div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>预打印列表</h2>
+              <p class="muted" id="pending-summary">正在加载…</p>
+            </div>
+            <div class="panel-actions">
+              <label class="btn ghost" for="file-input">上传文件</label>
+              <input id="file-input" type="file" multiple hidden>
+              <button class="btn primary" id="print-all-btn" type="button">打印全部</button>
+            </div>
+          </div>
+
+          <div class="dropzone" id="dropzone">
+            <span>拖拽文件到这里，或点击「上传文件」加入列表</span>
+            <small>所有用户共享上限，超过后需要先打印或删除</small>
+          </div>
+
+          <div class="table-wrap">
+            <table class="table" id="pending-table">
+              <thead>
+                <tr>
+                  <th class="num">#</th>
+                  <th>文件名</th>
+                  <th>来源</th>
+                  <th>大小</th>
+                  <th>加入时间</th>
+                  <th class="actions-col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="pending-body"></tbody>
+            </table>
+            <div class="empty" id="pending-empty" hidden>预打印列表是空的。发送文件给机器人，或从网页上传。</div>
+          </div>
+        </div>
+
+        <div class="panel" id="active-job-panel" hidden>
+          <div class="panel-head">
+            <div>
+              <h2>正在打印</h2>
+              <p class="muted" id="active-job-summary"></p>
+            </div>
+            <span class="pill warn" id="active-job-badge">打印中</span>
+          </div>
+          <div class="progress"><span id="active-progress"></span></div>
+          <div class="job-items" id="active-items"></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-chats">
+        <div class="chat-layout">
+          <div class="panel conversation-panel">
+            <div class="panel-head compact">
+              <div>
+                <h2>所有用户</h2>
+                <p class="muted" id="conversation-summary">私聊会话</p>
+              </div>
+            </div>
+            <div class="conversation-list" id="conversation-list"></div>
+          </div>
+          <div class="panel message-panel">
+            <div class="chat-head" id="chat-head">
+              <div>
+                <h2 id="chat-title">选择一个会话</h2>
+                <p class="muted" id="chat-subtitle">在左侧查看所有用户的私聊记录</p>
+              </div>
+            </div>
+            <div class="message-list" id="message-list">
+              <div class="empty">暂无会话</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-jobs">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>打印记录</h2>
+              <p class="muted">成功打印的文件已从服务器删除；失败的文件可重新加入预打印列表</p>
+            </div>
+            <button class="btn ghost" id="reload-jobs-btn" type="button">刷新</button>
+          </div>
+          <div class="jobs" id="jobs-list"></div>
+          <div class="empty" id="jobs-empty" hidden>还没有打印记录。</div>
+        </div>
+      </section>
+
+      <section class="view" id="view-settings">
+        <form id="settings-form" class="settings-stack">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>QQ 接入</h2>
+                <p class="muted">QQ 开放平台机器人的 AppID / AppSecret，只保存在本机 data 目录</p>
+              </div>
+              <span class="pill" id="qq-connect-pill">未连接</span>
+            </div>
+            <div class="grid two">
+              <label class="field">
+                <span>AppID</span>
+                <input id="qq-app-id" type="text" autocomplete="off" placeholder="填写 QQ 机器人 AppID">
+              </label>
+              <label class="field">
+                <span>AppSecret</span>
+                <input id="qq-app-secret" type="password" autocomplete="new-password" placeholder="留空则使用已保存或 .env 中的凭据">
+              </label>
+            </div>
+            <label class="check">
+              <input id="qq-remember" type="checkbox" checked>
+              <span>记住凭据（保存到 data/credentials.json，权限 0600）</span>
+            </label>
+            <div class="form-actions">
+              <button class="btn primary" id="qq-connect-btn" type="button">保存并连接</button>
+              <button class="btn ghost" id="qq-disconnect-btn" type="button">断开</button>
+              <button class="btn danger-ghost" id="qq-forget-btn" type="button">清除已保存凭据</button>
+            </div>
+            <p class="muted" id="qq-detail">尚未连接 QQ</p>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>打印机</h2>
+                <p class="muted">通过 CUPS 的 lp 命令提交打印任务</p>
+              </div>
+              <span class="pill" id="printer-settings-pill">检测中</span>
+            </div>
+
+            <div class="grid two">
+              <label class="field">
+                <span>默认打印机</span>
+                <select id="printer-name"></select>
+              </label>
+              <label class="field">
+                <span>打印份数</span>
+                <input id="copies" type="number" min="1" max="99" step="1">
+              </label>
+              <label class="field">
+                <span>纸张规格</span>
+                <select id="paper-size">
+                  <option value="A4">A4</option>
+                  <option value="A3">A3</option>
+                  <option value="A5">A5</option>
+                  <option value="B5">B5</option>
+                  <option value="Letter">Letter</option>
+                  <option value="Legal">Legal</option>
+                  <option value="">不指定</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>方向</span>
+                <select id="orientation">
+                  <option value="portrait">纵向</option>
+                  <option value="landscape">横向</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>双面</span>
+                <select id="duplex">
+                  <option value="none">单面</option>
+                  <option value="long-edge">双面（长边翻转）</option>
+                  <option value="short-edge">双面（短边翻转）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>颜色</span>
+                <select id="color-mode">
+                  <option value="color">彩色</option>
+                  <option value="monochrome">黑白</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>单个文件等待超时（秒）</span>
+                <input id="print-timeout" type="number" min="5" max="1800" step="5">
+              </label>
+              <div class="field checks-field">
+                <span>打印行为</span>
+                <label class="check"><input id="fit-to-page" type="checkbox"><span>缩放适配页面</span></label>
+                <label class="check"><input id="wait-for-completion" type="checkbox"><span>等待打印完成后再汇报</span></label>
+                <label class="check"><input id="dry-run" type="checkbox"><span>演练模式（不实际打印）</span></label>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button class="btn ghost" id="refresh-printers-btn" type="button">重新检测打印机</button>
+              <button class="btn ghost" id="test-print-btn" type="button">打印测试页</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>列表与关键词</h2>
+                <p class="muted">所有用户的待打印文件共享同一个数量上限</p>
+              </div>
+            </div>
+            <div class="grid two">
+              <label class="field">
+                <span>文件数量上限</span>
+                <input id="max-files" type="number" min="1" max="200" step="1">
+              </label>
+              <label class="field">
+                <span>单文件大小上限（MB）</span>
+                <input id="max-file-mb" type="number" min="1" max="500" step="1">
+              </label>
+            </div>
+            <div class="grid two">
+              <label class="field">
+                <span>查看列表关键词（逗号分隔）</span>
+                <input id="kw-list" type="text" placeholder="查看预打印列表, 预打印列表, 列表">
+              </label>
+              <label class="field">
+                <span>删除命令前缀（逗号分隔）</span>
+                <input id="kw-delete" type="text" placeholder="删除, 删">
+              </label>
+              <label class="field">
+                <span>打印关键词（逗号分隔）</span>
+                <input id="kw-print" type="text" placeholder="打印">
+              </label>
+              <label class="field">
+                <span>帮助关键词（逗号分隔）</span>
+                <input id="kw-help" type="text" placeholder="帮助, 使用说明, help">
+              </label>
+            </div>
+            <p class="muted">删除命令格式：<code>删除 3</code>，数字对应预打印列表里的序号。</p>
+          </div>
+
+          <div class="form-actions sticky-actions">
+            <button class="btn primary" type="submit">保存设置</button>
+            <span class="muted" id="save-hint"></span>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
