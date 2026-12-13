@@ -54,3 +54,43 @@ def test_receive_loop_is_not_blocked_by_event_handler(tmp_path):
             await service._event_task
 
     asyncio.run(scenario())
+
+
+def test_group_send_delegates_to_qq_client(tmp_path):
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        async def send_group_text(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"id": "group-1"}
+
+    async def scenario():
+        settings = AppSettings(
+            root=tmp_path,
+            data_dir=tmp_path / "data",
+            auto_connect=False,
+            dry_run=True,
+        )
+        service = QQBotService(settings, EventHub(), lambda event: None)
+        client = FakeClient()
+        service._client = client
+        service._status["status"] = "online"
+
+        result = await service.send_group_text(
+            group_id="group-openid",
+            content="你好",
+            msg_id="message-1",
+            msg_seq=2,
+        )
+        assert result["id"] == "group-1"
+        assert client.calls == [
+            {
+                "group_id": "group-openid",
+                "content": "你好",
+                "msg_id": "message-1",
+                "msg_seq": 2,
+            }
+        ]
+
+    asyncio.run(scenario())

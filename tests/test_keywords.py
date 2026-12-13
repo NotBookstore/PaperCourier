@@ -53,12 +53,18 @@ def test_settings_validation_and_keyword_merge(tmp_path):
 def test_group_settings_validation(tmp_path):
     store = SettingsStore(tmp_path / "settings.json")
     assert store.get()["group_enabled"] is False
+    assert store.get()["group_access_mode"] == "whitelist"
     assert store.get()["group_allowed_members"] == []
+    assert store.get()["private_access_mode"] == "blacklist"
+    assert store.get()["private_allowed_members"] == []
 
     updated = store.update(
         {
             "group_enabled": True,
             "group_allowed_members": "member-a, member-b\nmember-c",
+            "group_access_mode": "blacklist",
+            "private_access_mode": "whitelist",
+            "private_allowed_members": ["user-a", "user-b"],
         }
     )
     assert updated["group_enabled"] is True
@@ -67,11 +73,18 @@ def test_group_settings_validation(tmp_path):
         "member-b",
         "member-c",
     ]
+    assert updated["group_access_mode"] == "blacklist"
+    assert updated["private_access_mode"] == "whitelist"
+    assert updated["private_allowed_members"] == ["user-a", "user-b"]
 
     with pytest.raises(SettingsError):
         store.update(
             {"group_allowed_members": [f"member-{index}" for index in range(201)]}
         )
+    with pytest.raises(SettingsError):
+        store.update({"group_access_mode": "unknown"})
+    with pytest.raises(SettingsError):
+        store.update({"private_access_mode": ""})
 
 
 def test_normalize_accepts_comma_separated_keywords():

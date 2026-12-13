@@ -228,6 +228,23 @@ class QQBotService:
             msg_seq=msg_seq,
         )
 
+    async def send_group_text(
+        self,
+        *,
+        group_id: str,
+        content: str,
+        msg_id: str | None = None,
+        msg_seq: int = 1,
+    ) -> dict[str, Any]:
+        if not self.online:
+            raise QQAPIError("QQ 机器人未在线，请先连接")
+        return await self.client.send_group_text(
+            group_id=group_id,
+            content=content,
+            msg_id=msg_id,
+            msg_seq=msg_seq,
+        )
+
     async def _run(self) -> None:
         backoff = 1.0
         try:
@@ -409,7 +426,7 @@ class QQBotService:
             self._last_ack = time.monotonic()
             await self._update(
                 status="online",
-                detail="QQ 网关已连接，等待私聊或群聊消息",
+                detail="QQ 网关已连接，等待私聊或群聊消息（支持全量群消息）",
                 bot_name=str(user.get("username") or "PaperCourier"),
                 bot_id=str(user.get("id") or ""),
                 connected_at=iso_now(),

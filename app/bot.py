@@ -58,8 +58,10 @@ class BotService:
             return
         if event_type == "C2C_MESSAGE_CREATE":
             await self._handle_c2c(data)
-        elif event_type == "GROUP_AT_MESSAGE_CREATE":
-            await self._handle_group(data)
+        elif event_type in {"GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE"}:
+            await self._handle_group(
+                data, full=event_type == "GROUP_MESSAGE_CREATE"
+            )
 
     # ----------------------------------------------------------------- targets
     async def _handle_c2c(self, data: dict[str, Any]) -> None:
@@ -80,12 +82,16 @@ class BotService:
         )
         await self._process(target, data)
 
-    async def _handle_group(self, data: dict[str, Any]) -> None:
+    async def _handle_group(self, data: dict[str, Any], *, full: bool = False) -> None:
         group_id = str(data.get("group_openid") or data.get("group_id") or "").strip()
         if not group_id:
             log.warning("Group message has no group openid")
             return
         author = data.get("author") if isinstance(data.get("author"), dict) else {}
+        if bool(author.get("bot")):
+            # Full-message mode can expose the bot's own replies. Never treat
+            # them as user commands or they could loop.
+            return
         member_id = str(
             author.get("member_openid") or author.get("id") or ""
         ).strip()
@@ -93,7 +99,12 @@ class BotService:
             log.warning("Group message has no member openid")
             return
         member_name = (
-            str(author.get("member_name") or author.get("username") or "").strip()
+            str(
+                author.get("member_nickname")
+                or author.get("username")
+                or author.get("member_name")
+                or ""
+            ).strip()
             or f"群成员 {member_id[-6:]}"
         )
         group_name = str(data.get("group_name") or "").strip()
@@ -107,13 +118,14 @@ class BotService:
             actor_name=member_name,
             msg_id=str(data.get("id") or "").strip(),
         )
-        await self._process(target, data)
+        await self._process(target, data, group_full=full)
 
-    async def _process(self, target: ChatTarget, data: dict[str, Any]) -> None:
+    async def _process(
+        self, target: ChatTarget, data: dict[str, Any], *, group_full: bool = False
+    ) -> None:
         content = str(data.get("content") or "").strip()
         if target.kind == "group":
-            content = re.sub(r"^<@!?[^>]+>\s*", "", content).strip()
-            content = re.sub(r"^@\S+\s+", "", content).strip()
+            content = clean_group_content(content, full=group_full)
         attachments = [
             item
             for item in (data.get("attachments") or [])
@@ -174,12 +186,12 @@ class BotService:
             },
         )
 
-        if self.db.is_blacklisted(target.actor_id):
-            log.info("Ignored message from blacklisted user %s", target.actor_id)
-            return
-
-        if target.kind == "group" and not self._group_allowed(target.actor_id):
-            log.info("Ignored group command from unauthorized member %s", target.actor_id)
+        if not self._access_allowed(target):
+            log.info(
+                "Ignored message from unauthorized %s user %s",
+                target.kind,
+                target.actor_id,
+            )
             return
 
         if attachments:
@@ -187,12 +199,25 @@ class BotService:
         elif content:
             await self._handle_command(target, content)
 
-    def _group_allowed(self, member_id: str) -> bool:
-        config = self.settings.get()
-        if not bool(config.get("group_enabled")):
+    def _access_allowed(self, target: ChatTarget) -> bool:
+        """Apply the configured blacklist or whitelist for each chat type."""
+
+        if self.db.is_blacklisted(target.actor_id):
             return False
-        allowed = config.get("group_allowed_members") or []
-        return member_id in {str(item) for item in allowed}
+
+        config = self.settings.get()
+        if target.kind == "group":
+            if not bool(config.get("group_enabled")):
+                return False
+            mode = str(config.get("group_access_mode") or "whitelist")
+            members = config.get("group_allowed_members") or []
+        else:
+            mode = str(config.get("private_access_mode") or "blacklist")
+            members = config.get("private_allowed_members") or []
+
+        if mode == "whitelist":
+            return target.actor_id in {str(item) for item in members}
+        return True
 
     async def _reply(self, target: ChatTarget, text: str) -> None:
         if target.kind == "group":
@@ -336,8 +361,18 @@ class BotService:
             f"2. 发送「{list_word}」查看列表\n"
             f"3. 发送「{delete_word} 3」删除第 3 个文件\n"
             f"4. 发送「{print_word}」打印预打印列表里的全部文件\n"
-            "5. 打印成功后文件会从服务器删除；失败的文件会保留"
+            "5. 打印成功后文件会从服务器删除；失败的文件会保留\n"
+            "6. 群聊开启「接收全部消息」后，发文件和关键词都无需 @机器人"
         )
+
+
+def clean_group_content(content: str, *, full: bool = False) -> str:
+    """Remove QQ @ markers so full-message commands can match cleanly."""
+
+    text = re.sub(r"<@!?[^>]+>", "", str(content or ""))
+    if not full:
+        text = re.sub(r"^@\S+\s+", "", text.strip())
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
 def parse_delete_index(content: str, prefixes: list[str]) -> int | None:

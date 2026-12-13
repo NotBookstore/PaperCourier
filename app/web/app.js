@@ -80,6 +80,44 @@
     }, isError ? 5200 : 2800);
   }
 
+  async function copyText(text) {
+    const value = String(text || "");
+    if (!value) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(value);
+          copied = true;
+        } catch (error) {
+          copied = false;
+        }
+      }
+      if (!copied) {
+        const input = document.createElement("textarea");
+        input.value = value;
+        input.setAttribute("readonly", "");
+        input.style.position = "fixed";
+        input.style.top = "0";
+        input.style.left = "0";
+        input.style.opacity = "0";
+        document.body.append(input);
+        input.focus();
+        input.select();
+        input.setSelectionRange(0, value.length);
+        copied = document.execCommand("copy");
+        input.remove();
+      }
+    } catch (error) {
+      copied = false;
+    }
+    if (copied) {
+      toast("已复制 OpenID");
+    } else {
+      toast("复制失败，请手动选择 OpenID", true);
+    }
+  }
+
   async function api(path, options = {}) {
     const opts = { ...options };
     opts.headers = { ...(options.headers || {}) };
@@ -612,7 +650,7 @@
           role !== "bot" &&
           message.sender_id &&
           String(active?.id || "").startsWith("group:")
-            ? ` <span class="mono">${escapeHtml(message.sender_id)}</span>`
+            ? ` <span class="sender-id"><span class="mono">${escapeHtml(message.sender_id)}</span><button class="copy-btn" type="button" data-copy="${escapeHtml(message.sender_id)}" title="复制 OpenID">复制</button></span>`
             : "";
         const errorClass = message.status === "failed" ? " error" : "";
         const errorLine =
@@ -644,8 +682,8 @@
       .map(
         (item) => `
         <div class="blacklist-item">
-          <span>${escapeHtml(item.name || "未命名")}
-            <span class="mono">${escapeHtml(item.user_id)}</span>
+          <span class="blacklist-name">${escapeHtml(item.name || "未命名")}
+            <span class="sender-id"><span class="mono">${escapeHtml(item.user_id)}</span><button class="copy-btn" type="button" data-copy="${escapeHtml(item.user_id)}" title="复制 OpenID">复制</button></span>
           </span>
           <button class="btn small ghost" type="button" data-remove-blacklist="${escapeHtml(item.user_id)}">移出</button>
         </div>`,
@@ -657,6 +695,15 @@
     const button = $("#block-user-btn");
     if (!button) return;
     const active = state.conversations.find((item) => item.id === state.activeId);
+    const copy = $("#copy-chat-id-btn");
+    if (copy) {
+      copy.hidden = !active;
+      if (active) {
+        const isGroup = String(active.id).startsWith("group:");
+        copy.textContent = isGroup ? "复制群 OpenID" : "复制 OpenID";
+        copy.dataset.copy = isGroup ? String(active.id).slice("group:".length) : active.id;
+      }
+    }
     if (!active || String(active.id).startsWith("group:")) {
       button.hidden = true;
       return;
@@ -673,11 +720,13 @@
     if (!config) return;
     const setValue = (id, value) => {
       const element = $(`#${id}`);
-      if (element) element.value = value ?? "";
+      if (element && document.activeElement !== element) element.value = value ?? "";
     };
     const setChecked = (id, value) => {
       const element = $(`#${id}`);
-      if (element) element.checked = Boolean(value);
+      if (element && document.activeElement !== element) {
+        element.checked = Boolean(value);
+      }
     };
     setValue("max-files", config.max_files);
     setValue("max-file-mb", config.max_file_mb);
@@ -697,7 +746,10 @@
     setChecked("fit-to-page", config.fit_to_page);
     setChecked("wait-for-completion", config.wait_for_completion);
     setChecked("dry-run", config.dry_run);
+    setValue("private-access-mode", config.private_access_mode || "blacklist");
+    setValue("private-allowed-members", (config.private_allowed_members || []).join("\n"));
     setChecked("group-enabled", config.group_enabled);
+    setValue("group-access-mode", config.group_access_mode || "whitelist");
     setValue("group-allowed-members", (config.group_allowed_members || []).join("\n"));
     const keywords = config.keywords || {};
     setValue("kw-list", (keywords.list || []).join(", "));
@@ -705,11 +757,49 @@
     setValue("kw-print", (keywords.print || []).join(", "));
     setValue("kw-help", (keywords.help || []).join(", "));
     renderPrinterOptions();
+    updateAccessModeUi();
+  }
+
+  function updateAccessModeUi() {
+    const privateMode = $("#private-access-mode");
+    const privateList = $("#private-allowed-members");
+    if (privateList) {
+      privateList.disabled = privateMode ? privateMode.value !== "whitelist" : false;
+      privateList.closest(".field")?.classList.toggle("is-muted", privateList.disabled);
+    }
+    const groupMode = $("#group-access-mode");
+    const groupList = $("#group-allowed-members");
+    if (groupList) {
+      groupList.disabled = groupMode ? groupMode.value !== "whitelist" : false;
+      groupList.closest(".field")?.classList.toggle("is-muted", groupList.disabled);
+    }
+    renderAccessPreviews();
+  }
+
+  function renderMemberChips(containerId, textareaId) {
+    const container = $(`#${containerId}`);
+    const textarea = $(`#${textareaId}`);
+    if (!container || !textarea) return;
+    const members = splitKeywords(textarea.value);
+    container.innerHTML = members.length
+      ? members
+          .map(
+            (member) =>
+              `<span class="member-chip"><span class="mono">${escapeHtml(member)}</span><button class="copy-btn" type="button" data-copy="${escapeHtml(member)}" title="复制 OpenID">复制</button></span>`,
+          )
+          .join("")
+      : '<span class="muted">名单为空</span>';
+  }
+
+  function renderAccessPreviews() {
+    renderMemberChips("private-members-preview", "private-allowed-members");
+    renderMemberChips("group-members-preview", "group-allowed-members");
   }
 
   function renderPrinterOptions() {
     const select = $("#printer-name");
     if (!select) return;
+    if (document.activeElement === select) return;
     const config = state.settings || {};
     const current = config.printer_name || "";
     const printers = (state.printers && state.printers.items) || [];
@@ -862,7 +952,10 @@
       fit_to_page: $("#fit-to-page").checked,
       wait_for_completion: $("#wait-for-completion").checked,
       dry_run: $("#dry-run").checked,
+      private_access_mode: $("#private-access-mode").value,
+      private_allowed_members: splitKeywords($("#private-allowed-members").value),
       group_enabled: $("#group-enabled").checked,
+      group_access_mode: $("#group-access-mode").value,
       group_allowed_members: splitKeywords($("#group-allowed-members").value),
       print_timeout: Number($("#print-timeout").value),
       keywords: {
@@ -883,6 +976,111 @@
     renderSettings();
     if (!silent) toast("设置已保存");
     return result;
+  }
+
+  const AUTO_SETTINGS = {
+    "max-files": ["max_files", "number"],
+    "max-file-mb": ["max_file_mb", "number"],
+    "printer-name": ["printer_name", "text"],
+    copies: ["copies", "number"],
+    "paper-size": ["paper_size", "text"],
+    orientation: ["orientation", "text"],
+    duplex: ["duplex", "text"],
+    "color-mode": ["color_mode", "text"],
+    "print-timeout": ["print_timeout", "number"],
+    "fit-to-page": ["fit_to_page", "check"],
+    "wait-for-completion": ["wait_for_completion", "check"],
+    "dry-run": ["dry_run", "check"],
+    "private-access-mode": ["private_access_mode", "text"],
+    "group-enabled": ["group_enabled", "check"],
+    "group-access-mode": ["group_access_mode", "text"],
+    "private-allowed-members": ["private_allowed_members", "members"],
+    "group-allowed-members": ["group_allowed_members", "members"],
+    "kw-list": ["list", "keywords"],
+    "kw-delete": ["delete", "keywords"],
+    "kw-print": ["print", "keywords"],
+    "kw-help": ["help", "keywords"],
+  };
+
+  let settingsSaveTimer = null;
+  let pendingSettingsPatch = {};
+  let settingsSaveChain = Promise.resolve();
+
+  function setSaveHint(text) {
+    const node = $("#save-hint");
+    if (node) node.textContent = text;
+  }
+
+  function settingsPatchFor(element) {
+    if (!element || !element.id) return null;
+    const definition = AUTO_SETTINGS[element.id];
+    if (!definition) return null;
+    const [key, kind] = definition;
+    if (kind === "check") return { [key]: Boolean(element.checked) };
+    if (kind === "number") return { [key]: Number(element.value) };
+    if (kind === "members") return { [key]: splitKeywords(element.value) };
+    if (kind === "keywords") return { keywords: { [key]: splitKeywords(element.value) } };
+    return { [key]: element.value };
+  }
+
+  async function persistSettingsPatch(patch) {
+    setSaveHint("正在自动保存…");
+    try {
+      const result = await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify(patch),
+      });
+      state.settings = result;
+      updateAccessModeUi();
+      const time = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+      setSaveHint(`已自动保存 ${time}`);
+    } catch (error) {
+      setSaveHint(`保存失败：${error.message}`);
+      toast(error.message, true);
+    }
+  }
+
+  function flushSettingsSave() {
+    clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = null;
+    const patch = pendingSettingsPatch;
+    pendingSettingsPatch = {};
+    if (!Object.keys(patch).length) return settingsSaveChain;
+    settingsSaveChain = settingsSaveChain.then(() => persistSettingsPatch(patch));
+    return settingsSaveChain;
+  }
+
+  function queueSettingsSave(element) {
+    if (element && element.id && element.id.endsWith("access-mode")) {
+      updateAccessModeUi();
+    }
+    if (
+      element &&
+      (element.id === "private-allowed-members" ||
+        element.id === "group-allowed-members")
+    ) {
+      renderAccessPreviews();
+    }
+    const patch = settingsPatchFor(element);
+    if (!patch) return;
+    if (patch.keywords) {
+      pendingSettingsPatch.keywords = {
+        ...(pendingSettingsPatch.keywords || {}),
+        ...patch.keywords,
+      };
+    } else {
+      Object.assign(pendingSettingsPatch, patch);
+    }
+    setSaveHint("正在自动保存…");
+    clearTimeout(settingsSaveTimer);
+    const immediate =
+      element.type === "checkbox" ||
+      element.tagName === "SELECT";
+    if (immediate) {
+      flushSettingsSave();
+    } else {
+      settingsSaveTimer = setTimeout(flushSettingsSave, 650);
+    }
   }
 
   async function testPrint() {
@@ -1010,6 +1208,9 @@
     $("#logout-btn").addEventListener("click", logout);
     $("#change-password-btn").addEventListener("click", changePassword);
     $("#blacklist-add-btn").addEventListener("click", addBlacklist);
+    $("#copy-chat-id-btn").addEventListener("click", (event) => {
+      copyText(event.currentTarget.dataset.copy);
+    });
     $("#block-user-btn").addEventListener("click", toggleActiveBlock);
     $("#cancel-active-btn").addEventListener("click", cancelActiveJob);
 
@@ -1064,8 +1265,42 @@
     });
 
     $("#blacklist-list").addEventListener("click", (event) => {
+      const copy = event.target.closest("[data-copy]");
+      if (copy) {
+        copyText(copy.dataset.copy);
+        return;
+      }
       const button = event.target.closest("[data-remove-blacklist]");
       if (button) removeBlacklist(button.dataset.removeBlacklist);
+    });
+
+    $("#message-list").addEventListener("click", (event) => {
+      const copy = event.target.closest("[data-copy]");
+      if (copy) copyText(copy.dataset.copy);
+    });
+
+    const settingsForm = $("#settings-form");
+    settingsForm.addEventListener("input", (event) => {
+      if (
+        event.target.matches(
+          'input[type="text"], input[type="number"], input[type="password"], textarea',
+        )
+      ) {
+        queueSettingsSave(event.target);
+      }
+    });
+    settingsForm.addEventListener("change", (event) => {
+      if (
+        event.target.matches(
+          'select, input[type="checkbox"], input[type="text"], input[type="number"], textarea',
+        )
+      ) {
+        queueSettingsSave(event.target);
+      }
+    });
+    settingsForm.addEventListener("click", (event) => {
+      const copy = event.target.closest("[data-copy]");
+      if (copy) copyText(copy.dataset.copy);
     });
 
     $("#conversation-list").addEventListener("click", (event) => {
@@ -1076,12 +1311,8 @@
 
     $("#settings-form").addEventListener("submit", async (event) => {
       event.preventDefault();
-      try {
-        await saveSettings();
-        await loadStatus();
-      } catch (error) {
-        toast(error.message, true);
-      }
+      await flushSettingsSave();
+      await loadStatus();
     });
 
     $("#refresh-printers-btn").addEventListener("click", async () => {

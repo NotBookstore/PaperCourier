@@ -93,3 +93,21 @@ def test_settings_validation_and_qq_reconnect_error(tmp_path):
         assert updated.json()["keywords"]["list"] == ["待打印"]
         assert client.post("/api/qq/reconnect").status_code == 400
         assert client.get("/api/printers").status_code == 200
+
+        partial = client.put(
+            "/api/settings",
+            json={
+                "private_access_mode": "whitelist",
+                "private_allowed_members": ["user-a"],
+                "group_access_mode": "blacklist",
+            },
+        )
+        assert partial.status_code == 200
+        assert partial.json()["max_files"] == 9
+        assert partial.json()["private_access_mode"] == "whitelist"
+        assert partial.json()["private_allowed_members"] == ["user-a"]
+        assert partial.json()["group_access_mode"] == "blacklist"
+        assert (
+            client.put("/api/settings", json={"group_access_mode": "nope"}).status_code
+            == 400
+        )

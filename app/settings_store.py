@@ -21,7 +21,10 @@ DEFAULTS: dict[str, Any] = {
     "wait_for_completion": True,
     "print_timeout": 180,
     "dry_run": False,
+    "private_access_mode": "blacklist",
+    "private_allowed_members": [],
     "group_enabled": False,
+    "group_access_mode": "whitelist",
     "group_allowed_members": [],
     "keywords": {
         "list": ["查看预打印列表", "预打印列表", "列表"],
@@ -32,6 +35,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 KEYWORD_GROUPS = ("list", "delete", "print", "help")
+ACCESS_MODES = {"blacklist", "whitelist"}
 MAX_KEYWORD_LENGTH = 30
 MAX_KEYWORDS_PER_GROUP = 20
 
@@ -42,22 +46,22 @@ class SettingsError(ValueError):
         self.message = message
 
 
-def _clean_member_list(value: Any) -> list[str]:
+def _clean_member_list(value: Any, label: str = "成员") -> list[str]:
     if isinstance(value, str):
         value = re.split(r"[,，\n]", value)
     if not isinstance(value, list):
-        raise SettingsError("群成员 OpenID 必须是列表")
+        raise SettingsError(f"{label} OpenID 必须是列表")
     result: list[str] = []
     for item in value:
         text = str(item or "").strip()
         if not text:
             continue
         if len(text) > 80 or re.search(r"[\x00-\x1f]", text):
-            raise SettingsError("群成员 OpenID 格式不正确")
+            raise SettingsError(f"{label} OpenID 格式不正确")
         if text not in result:
             result.append(text)
     if len(result) > 200:
-        raise SettingsError("群成员 OpenID 最多 200 个")
+        raise SettingsError(f"{label} OpenID 最多 200 个")
     return result
 
 
@@ -148,9 +152,24 @@ def normalize(patch: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
         if key in patch:
             result[key] = bool(patch[key])
 
+    for key, label in (
+        ("private_access_mode", "私聊权限模式"),
+        ("group_access_mode", "群聊权限模式"),
+    ):
+        if key in patch:
+            value = str(patch[key] or "").strip()
+            if value not in ACCESS_MODES:
+                raise SettingsError(f"{label}只能是黑名单或白名单")
+            result[key] = value
+
+    if "private_allowed_members" in patch:
+        result["private_allowed_members"] = _clean_member_list(
+            patch["private_allowed_members"], "私聊成员"
+        )
+
     if "group_allowed_members" in patch:
         result["group_allowed_members"] = _clean_member_list(
-            patch["group_allowed_members"]
+            patch["group_allowed_members"], "群成员"
         )
 
     if "print_timeout" in patch:

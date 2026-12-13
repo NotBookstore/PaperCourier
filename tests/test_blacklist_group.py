@@ -36,14 +36,22 @@ def group_event(
     group: str = "group-openid-1",
     member: str = "member-1",
     attachments=None,
+    event_type: str = "GROUP_AT_MESSAGE_CREATE",
+    author_bot: bool = False,
+    member_name: str = "群成员甲",
 ) -> dict:
     return {
-        "type": "GROUP_AT_MESSAGE_CREATE",
+        "type": event_type,
         "data": {
             "id": message_id,
             "group_openid": group,
             "content": content,
-            "author": {"member_openid": member, "member_name": "群成员甲"},
+            "author": {
+                "member_openid": member,
+                "username": member_name,
+                "member_nickname": member_name,
+                "bot": author_bot,
+            },
             "attachments": attachments or [],
         },
     }
@@ -115,6 +123,152 @@ def test_group_print_notifies_group(ctx):
         assert "开始打印" in text
         assert "已成功打印第 1/1 个文件" in text
         assert "打印完成" in text
+
+    asyncio.run(scenario())
+
+
+def test_group_full_message_commands_do_not_need_at(ctx):
+    async def scenario():
+        bot = make_bot(ctx)
+        await add_file(ctx, "全量模式.pdf")
+        ctx.store.update(
+            {
+                "group_enabled": True,
+                "group_access_mode": "whitelist",
+                "group_allowed_members": ["member-1"],
+            }
+        )
+
+        await bot.handle_event(
+            group_event(
+                "<@bot-openid> 查看预打印列表",
+                message_id="g-full-1",
+                event_type="GROUP_MESSAGE_CREATE",
+            )
+        )
+        assert ctx.qq.group_sent
+        assert "全量模式.pdf" in ctx.qq.group_sent[-1]["content"]
+
+        await bot.handle_event(
+            group_event(
+                "打印",
+                message_id="g-full-2",
+                event_type="GROUP_MESSAGE_CREATE",
+            )
+        )
+        jobs = ctx.db.list_jobs()
+        assert len(jobs) == 1
+        finished = await wait_job(ctx, jobs[0]["id"])
+        assert finished["status"] == "completed"
+
+    asyncio.run(scenario())
+
+
+def test_group_full_message_accepts_attachments_without_at(ctx):
+    async def scenario():
+        bot = make_bot(ctx)
+        ctx.store.update(
+            {
+                "group_enabled": True,
+                "group_access_mode": "blacklist",
+            }
+        )
+
+        async def fake_download(url, name, mime, *, max_bytes):
+            return ctx.files.save_bytes(b"paper", name, mime, max_bytes=max_bytes)
+
+        ctx.files.download = fake_download
+        await bot.handle_event(
+            group_event(
+                "",
+                message_id="g-file-1",
+                event_type="GROUP_MESSAGE_CREATE",
+                attachments=[
+                    {"url": "https://example.test/a.pdf", "filename": "群文件.pdf"}
+                ],
+            )
+        )
+        pending = ctx.queue.pending_view()
+        assert pending["count"] == 1
+        assert pending["items"][0]["original_name"] == "群文件.pdf"
+        assert ctx.qq.group_sent
+
+    asyncio.run(scenario())
+
+
+def test_group_full_message_ignores_bot_author(ctx):
+    async def scenario():
+        bot = make_bot(ctx)
+        ctx.store.update(
+            {
+                "group_enabled": True,
+                "group_access_mode": "blacklist",
+            }
+        )
+        await bot.handle_event(
+            group_event(
+                "打印",
+                message_id="g-bot-1",
+                event_type="GROUP_MESSAGE_CREATE",
+                author_bot=True,
+            )
+        )
+        assert ctx.db.list_jobs() == []
+        assert ctx.qq.group_sent == []
+
+    asyncio.run(scenario())
+
+
+def test_private_and_group_whitelist_modes(ctx):
+    async def scenario():
+        bot = make_bot(ctx)
+        ctx.store.update(
+            {
+                "private_access_mode": "whitelist",
+                "private_allowed_members": ["u1"],
+                "group_enabled": True,
+                "group_access_mode": "whitelist",
+                "group_allowed_members": ["member-1"],
+            }
+        )
+
+        await bot.handle_event(c2c_event("帮助", "m-allow", user="u1"))
+        assert ctx.qq.sent and "PaperCourier 使用说明" in ctx.qq.sent[-1]["content"]
+
+        before = len(ctx.qq.sent)
+        await bot.handle_event(c2c_event("帮助", "m-deny", user="u2"))
+        assert len(ctx.qq.sent) == before
+
+        await bot.handle_event(group_event("帮助", message_id="g-allow"))
+        assert ctx.qq.group_sent
+
+        before = len(ctx.qq.group_sent)
+        await bot.handle_event(
+            group_event("帮助", message_id="g-deny", member="member-2")
+        )
+        assert len(ctx.qq.group_sent) == before
+
+    asyncio.run(scenario())
+
+
+def test_group_blacklist_mode_allows_unlisted_members(ctx):
+    async def scenario():
+        bot = make_bot(ctx)
+        ctx.store.update(
+            {
+                "group_enabled": True,
+                "group_access_mode": "blacklist",
+            }
+        )
+        await bot.handle_event(group_event("帮助", message_id="g-open"))
+        assert ctx.qq.group_sent
+
+        ctx.db.add_blacklist("member-2", "广告账号")
+        before = len(ctx.qq.group_sent)
+        await bot.handle_event(
+            group_event("帮助", message_id="g-blocked", member="member-2")
+        )
+        assert len(ctx.qq.group_sent) == before
 
     asyncio.run(scenario())
 

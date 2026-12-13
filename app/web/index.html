@@ -147,6 +147,7 @@
                 <h2 id="chat-title">选择一个会话</h2>
                 <p class="muted" id="chat-subtitle">在左侧查看私聊与群聊记录</p>
               </div>
+              <button class="btn small ghost" id="copy-chat-id-btn" type="button" hidden>复制 OpenID</button>
               <button class="btn small danger-ghost" id="block-user-btn" type="button" hidden>加入黑名单</button>
             </div>
             <div class="message-list" id="message-list">
@@ -313,26 +314,60 @@
           <div class="panel">
             <div class="panel-head">
               <div>
+                <h2>私聊权限</h2>
+                <p class="muted">自由选择黑名单或白名单；黑名单中的用户始终会被拒绝</p>
+              </div>
+            </div>
+            <label class="field">
+              <span>私聊访问模式</span>
+              <select id="private-access-mode">
+                <option value="blacklist">黑名单模式：除黑名单外，所有私聊用户都能使用</option>
+                <option value="whitelist">白名单模式：仅下方名单中的用户能使用</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>私聊白名单 OpenID（逗号或换行分隔，最多 200 个）</span>
+              <textarea id="private-allowed-members" rows="4" placeholder="仅在白名单模式下生效；可从「会话」复制用户 OpenID"></textarea>
+            </label>
+            <div class="member-chips" id="private-members-preview"></div>
+            <p class="muted">黑名单模式适合开放使用；白名单模式适合只允许家人或同事私聊打印。</p>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
                 <h2>QQ 群聊</h2>
-                <p class="muted">群成员需要 @机器人 才能操作。默认关闭，避免陌生人使用打印机。</p>
+                <p class="muted">可在黑名单 / 白名单之间自由切换，并支持不 @机器人 的全量消息模式</p>
               </div>
             </div>
             <label class="check">
               <input id="group-enabled" type="checkbox">
-              <span>允许群聊使用（仅限下方名单中的成员）</span>
+              <span>允许群聊使用</span>
             </label>
             <label class="field">
-              <span>允许操作群的成员 OpenID（逗号或换行分隔，最多 200 个）</span>
-              <textarea id="group-allowed-members" rows="4" placeholder="在「会话」里找到群成员消息后，复制其 OpenID"></textarea>
+              <span>群聊访问模式</span>
+              <select id="group-access-mode">
+                <option value="whitelist">白名单模式：仅下方名单中的群成员能使用</option>
+                <option value="blacklist">黑名单模式：除黑名单外，所有群成员都能使用</option>
+              </select>
             </label>
-            <p class="muted">成员的 OpenID 会出现在群聊会话的消息记录里。名单为空时不会响应任何群命令。</p>
+            <label class="field">
+              <span>群成员名单 OpenID（逗号或换行分隔，最多 200 个）</span>
+              <textarea id="group-allowed-members" rows="4" placeholder="白名单模式下为允许成员；黑名单模式下不使用此名单"></textarea>
+            </label>
+            <div class="member-chips" id="group-members-preview"></div>
+            <p class="muted">名单中的 OpenID 会出现在群聊会话的消息记录里，右侧有复制按钮。白名单为空时不会响应任何群命令。</p>
+            <div class="notice">
+              <strong>QQ 群权限必须这样设置：</strong>
+              手机 QQ 打开群 → 机器人头像 → 设置，把「机器人可获取的群聊消息范围」设为<strong>获取群内全部消息</strong>，并打开<strong>允许机器人主动在群聊内发言</strong>。只有「接收全部消息 + 主动发言」这一组合能稳定接收文件、关键词并正常回复；仅 @ 模式或关闭主动发言时，群聊可能收不到文件或消息发送失败。
+            </div>
           </div>
 
           <div class="panel">
             <div class="panel-head">
               <div>
                 <h2>黑名单</h2>
-                <p class="muted">黑名单中的用户私聊或群聊都无法加入文件、查看列表或发起打印</p>
+                <p class="muted">黑名单始终生效：私聊和群成员被拉黑后都无法加入文件、查看列表或发起打印</p>
               </div>
             </div>
             <div class="grid two">
@@ -378,8 +413,7 @@
           </div>
 
           <div class="form-actions sticky-actions">
-            <button class="btn primary" type="submit">保存设置</button>
-            <span class="muted" id="save-hint"></span>
+            <span class="muted" id="save-hint">所有设置修改后会自动保存，无需点击按钮。</span>
           </div>
         </form>
       </section>
